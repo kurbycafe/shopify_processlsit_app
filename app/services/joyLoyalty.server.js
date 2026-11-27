@@ -140,7 +140,6 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
         result = await response.json();
       } catch { throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요."); }
       if (!response.ok || result?.success !== true) {
-        const code = result?.error?.code;
         if (response.status === 409 || response.status === 429 || response.status >= 500)
           throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요.");
         throw new MobileApiError(400, "REDEEM_REJECTED", "포인트 교환이 승인되지 않았습니다. 잔액과 보상 조건을 확인해주세요.");
