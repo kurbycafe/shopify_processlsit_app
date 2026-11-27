@@ -50,3 +50,12 @@ test("per-arrival details change the app's date, kind, title, note, window and i
   assert.deepEqual(a.items.map((i) => `${i.title}:${i.featured}:${i.name?.ko || ""}`), ["Ramen:true:신라면 특가", "Kimchi:false:"]);
   assert.ok(today < later);
 });
+
+
+test("arrival cursor reaches records beyond 100 and honors configured sort", async () => {
+ const all=Array.from({length:130},(_,i)=>({id:`a${String(i).padStart(3,'0')}`,containerRef:`PO-${i}`,status:'SCHEDULED',arrivalKind:'CONTAINER',scheduledDate:'2026-11-26',items:[]}));
+ const db={container:{findMany:async args=>{if(args.where.id?.in) return all.filter(row=>args.where.id.in.includes(row.id));const start=args.cursor ? all.findIndex(row=>row.id===args.cursor.id)+1 : 0;return all.slice(start,start+args.take);}}};
+ const resolve=createCustomerResolver({db}); let cursor=null, seen=[];
+ do { const url=`https://example.com/api/customer/v1/arrivals?limit=25${cursor?`&cursor=${cursor}`:''}`; const page=await resolve({request:new Request(url),resource:'arrivals',shop});seen.push(...page.containers);cursor=page.pagination.nextCursor; } while(cursor);
+ assert.equal(seen.length,130);
+});

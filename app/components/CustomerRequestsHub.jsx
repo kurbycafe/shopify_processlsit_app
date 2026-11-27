@@ -7,6 +7,8 @@ import { optimizeShopifyImageUrl } from "../utils/shopifyImage.js";
 import { prepareAdminSupportPhoto } from "../utils/supportImage.js";
 import { DEFAULT_SUPPORT_TEMPLATES } from "../utils/supportTemplates.js";
 import SupportTemplatesEditor from "./SupportTemplatesEditor.jsx";
+import { supportMessageId, forgetSupportMessageId } from "../utils/supportMessageId.js";
+import { customerOrderLink } from "../utils/customerOrderLink.js";
 
 const labels = { SUPPORT: "1:1 문의", CLAIM: "배송 문제", RETURN: "반품 · 교환" };
 const states = { REQUESTED: "답변 필요", REVIEWING: "확인 중", CLOSED: "처리 완료" };
@@ -27,6 +29,7 @@ function SupportInbox({ active = true, initialRequestId = null }) {
   const update = useFetcher();
   const templateUpdate = useFetcher();
   const load = list.load;
+  const loadDetail = detail.load;
   const listRef = useRef(list); listRef.current = list;
   const detailRef = useRef(detail); detailRef.current = detail;
   const [status, setStatus] = useState(initialRequestId ? "ALL" : "REQUESTED");
@@ -53,6 +56,7 @@ function SupportInbox({ active = true, initialRequestId = null }) {
   const templates = list.data?.templates ?? DEFAULT_SUPPORT_TEMPLATES;
   const updateBefore = useRef(update.state);
   const replyFor = useRef(null);
+  const pendingMessageIds = useRef({});
   const url = useCallback((page = cursor) => {
     const params = new URLSearchParams({ group: "support", status, summary: "1" });
     if (type) params.set("type", type);
@@ -63,7 +67,7 @@ function SupportInbox({ active = true, initialRequestId = null }) {
   const detailUrl = id => `/app/customer-requests?group=support&status=ALL&id=${encodeURIComponent(id)}`;
   useEffect(() => { const timer = setTimeout(() => { setCursor(null); setPreviousCursors([]); setQuery(search); }, 350); return () => clearTimeout(timer); }, [search]);
   useEffect(() => { if (active) load(url()); }, [active, load, url]);
-  useEffect(() => { if (active && selectedId) detail.load(detailUrl(selectedId)); }, [active, selectedId, detail.load]);
+  useEffect(() => { if (active && selectedId) loadDetail(detailUrl(selectedId)); }, [active, selectedId, loadDetail]);
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(() => { if (document.visibilityState === "visible") { if (listRef.current.state === "idle") load(url()); if (selectedId && detailRef.current.state === "idle") detailRef.current.load(detailUrl(selectedId)); } }, 30000);
@@ -72,19 +76,29 @@ function SupportInbox({ active = true, initialRequestId = null }) {
   useEffect(() => {
     if (updateBefore.current !== "idle" && update.state === "idle") {
       if (update.data?.success) {
+        const retryNotification = update.data.notificationQueued === false && update.data.notificationReason !== 'CONSENT_DISABLED';
         if (replyFor.current) {
           const sent = replyFor.current;
-          setDrafts(current => current[sent.id] === sent.text ? { ...current, [sent.id]: "" } : current);
-          setPhotoDrafts(current => ({ ...current, [sent.id]: [] }));
+          if (!retryNotification) {
+            forgetSupportMessageId(pendingMessageIds.current, sent.id, sent.messageId);
+            setDrafts(current => current[sent.id] === sent.text ? { ...current, [sent.id]: "" } : current);
+            setPhotoDrafts(current => {
+              const draft = current[sent.id] || [];
+              return draft.length === sent.photos.length && draft.every((photo, index) => photo === sent.photos[index])
+                ? { ...current, [sent.id]: [] } : current;
+            });
+          }
         }
-        setNotice(update.data.notificationQueued === false ? "답변은 저장됐지만 알림 등록을 확인하지 못했습니다." : "저장했습니다.");
+        const sentRequestId = replyFor.current?.id;
+        const retryLocation = sentRequestId && sentRequestId !== selectedId ? `문의 ${sentRequestId}로 돌아가 ` : "";
+        setNotice(retryNotification ? `답변은 저장됐지만 알림 등록에 실패했습니다. ${retryLocation}같은 답변 보내기를 다시 누르면 중복 저장 없이 재시도합니다.` : update.data.notificationReason === 'CONSENT_DISABLED' ? "답변을 저장했습니다. 고객의 알림 수신 설정으로 푸시는 발송하지 않습니다." : "저장했습니다.");
         load(url());
-        if (selectedId) detail.load(detailUrl(selectedId));
+        if (selectedId) loadDetail(detailUrl(selectedId));
       } else if (update.data?.error) setNotice(update.data.error);
       replyFor.current = null;
     }
     updateBefore.current = update.state;
-  }, [update.state, update.data, load, url, reply, selectedId, setReply]);
+  }, [update.state, update.data, load, loadDetail, url, reply, selectedId, setReply]);
   const rows = list.data?.requests || [];
   const selected = detail.data?.requests?.find(row => row.id === selectedId) || null;
   useEffect(() => {
@@ -94,9 +108,9 @@ function SupportInbox({ active = true, initialRequestId = null }) {
   const busy = update.state !== "idle";
   const send = () => {
     if (!selected || !selected.customerId || (!reply.trim() && !photos.length) || busy || processingPhotos) return;
-    const id = globalThis.crypto?.randomUUID?.();
+    const id = supportMessageId(pendingMessageIds.current, selected.id, reply, photos);
     if (!id) { setNotice("메시지 전송을 준비하지 못했습니다. 페이지를 새로고침해 주세요."); return; }
-    replyFor.current = { id: selected.id, text: reply };
+    replyFor.current = { id: selected.id, text: reply, photos: [...photos], messageId: id };
     update.submit({ intent: "conversation_message", id: selected.id, text: reply.trim(), photos: JSON.stringify(photos), messageId: id }, { method: "post", action: "/app/customer-requests" });
   };
   return <BlockStack gap="400">
@@ -159,18 +173,10 @@ function SupportInbox({ active = true, initialRequestId = null }) {
             </Badge>
           </InlineStack>
           {(() => {
-            const rawOrderId = selected.payload?.orderId || selected.orderId || "";
-            const numericOrderId = rawOrderId ? String(rawOrderId).split("/").pop() : "";
-            const orderName = selected.payload?.orderName || (numericOrderId ? `#${numericOrderId}` : "");
-            const shopStore = (list.data?.shop || "41vgwz-cp.myshopify.com").replace(".myshopify.com", "");
-            const orderAdminUrl = numericOrderId
-              ? `https://admin.shopify.com/store/${shopStore}/orders/${numericOrderId}`
-              : orderName
-              ? `https://admin.shopify.com/store/${shopStore}/orders?query=${encodeURIComponent(orderName)}`
-              : null;
-            return orderAdminUrl ? (
-              <Button url={orderAdminUrl} target="_blank" size="micro">
-                Shopify 주문 바로가기 &rarr;
+            const orderLink = customerOrderLink(detail.data?.shop || list.data?.shop, selected);
+            return orderLink ? (
+              <Button url={orderLink.url} target="_blank" size="micro">
+                {orderLink.label} &rarr;
               </Button>
             ) : null;
           })()}

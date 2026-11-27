@@ -19,7 +19,7 @@ export function publicSupportPayload(payload) {
   return visible;
 }
 
-export async function appendSupportMessage({ db, shop, requestId, sender, customerId, text, messageId, status, photos = [] }) {
+export async function appendSupportMessage({ db, shop, requestId, sender, customerId, text, messageId, status, photos = [], enqueue = queueSupportReplyPush }) {
   if (!idPattern.test(requestId || "") || !["customer", "admin"].includes(sender) || !idPattern.test(messageId || "")) throw new MobileApiError(400, "INVALID_INPUT", "Invalid conversation request.");
   if (!Array.isArray(photos) || photos.length > 3) throw new MobileApiError(400, "INVALID_INPUT", "Attach up to three supported photos.");
   const safePhotos = photos.map(reviewImage);
@@ -27,6 +27,13 @@ export async function appendSupportMessage({ db, shop, requestId, sender, custom
   const message = clean(text || "", 4000, safePhotos.length === 0);
   if (status && !statuses.has(status)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid request status.");
   const where = { id: requestId, shop, type: { in: TYPES }, ...(sender === "customer" ? { customerId } : {}) };
+  const queueReply = async () => {
+    if (sender !== 'admin') return { notificationQueued: null };
+    try {
+      const result = await enqueue({ db, shop, id: requestId, reply: message || (safePhotos.length ? '사진을 보냈습니다.' : ''), messageId });
+      return { notificationQueued: result?.queued === true, notificationReason: result?.reason || null };
+    } catch { return { notificationQueued: false, notificationReason: 'QUEUE_FAILED' }; }
+  };
   for (let attempt = 0; attempt < 4; attempt++) {
     const record = await db.customerRequest.findFirst({ where, select: { id: true, customerId: true, payload: true, updatedAt: true } });
     if (!record) throw new MobileApiError(404, "NOT_FOUND", "Inquiry not found.");
@@ -36,7 +43,7 @@ export async function appendSupportMessage({ db, shop, requestId, sender, custom
     const existing = messages.find(item => item.id === messageId);
     if (existing) {
       if (existing.sender !== sender || existing.text !== message || JSON.stringify(existing.photos || []) !== JSON.stringify(safePhotos)) throw new MobileApiError(409, "CONFLICT", "Message ID already used.");
-      return { success: true, duplicate: true, message: existing };
+      return { success: true, duplicate: true, message: existing, ...(await queueReply()) };
     }
     if (messages.length >= 200) throw new MobileApiError(409, "CONVERSATION_FULL", "This conversation is full. Please start a new inquiry.");
     const createdAt = new Date().toISOString();
@@ -46,12 +53,7 @@ export async function appendSupportMessage({ db, shop, requestId, sender, custom
     const nextPayload = { ...payload, conversation: [...messages, item], ...(sender === "admin" ? { reply: message, adminReply: message, repliedAt: createdAt } : {}) };
     const result = await db.customerRequest.updateMany({ where: { ...where, updatedAt: record.updatedAt }, data: { payload: nextPayload, status: sender === "customer" ? "REQUESTED" : (status || "REVIEWING") } });
     if (result.count === 1) {
-      let notificationQueued = null;
-      if (sender === "admin") {
-        try { await queueSupportReplyPush({ db, shop, id: requestId, reply: message || (safePhotos.length ? '사진을 보냈습니다.' : ''), messageId }); notificationQueued = true; }
-        catch { notificationQueued = false; }
-      }
-      return { success: true, message: item, notificationQueued };
+      return { success: true, message: item, ...(await queueReply()) };
     }
   }
   throw new MobileApiError(409, "CONFLICT", "The inquiry changed. Refresh and try again.");

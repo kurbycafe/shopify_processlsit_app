@@ -74,8 +74,12 @@ export const action = async ({ request }) => {
       let mobileFailed = false;
       if (!result?.skippedByThreshold) {
         try {
-          const mobile = await queueRestockPush({ db, shop: cleanShop, variantId: variantGid, productId: variant.product.id, productTitle });
-          mobileFailed = mobile.more;
+          const rawVariantId = String(variantGid).replace(/^gid:\/\/shopify\/ProductVariant\//, "");
+          const variantIds = [...new Set([variantGid, rawVariantId])];
+          for (const variantId of variantIds) {
+            const mobile = await queueRestockPush({ db, shop: cleanShop, variantId, productId: variant.product?.id || null, productTitle });
+            mobileFailed = mobileFailed || Boolean(mobile?.more);
+          }
           if (typeof dispatchMobileNotifications === "function") {
             await dispatchMobileNotifications({ db, shop: cleanShop, limit: 20 }).catch(() => {});
           }

@@ -116,7 +116,7 @@ test('provider reconciliation matches reference, amount and customer and follows
   pages++;const parsed=new URL(url);assert.equal(parsed.searchParams.get('shopifyCustomerId'),'42');
   if(pages===1)return Response.json({success:true,data:[{id:'old',shopifyCustomerId:42,adminNote:'wrong',earnPoint:50}],meta:{pagination:{hasNext:true}}});
   assert.equal(parsed.searchParams.get('after'),'old');
-  return Response.json({success:true,data:[{id:'foreign',shopifyCustomerId:43,adminNote:'dawayo:ref',earnPoint:50},{id:'wrong-amount',shopifyCustomerId:42,adminNote:'dawayo:ref',earnPoint:100},{id:'confirmed',shopifyCustomerId:42,adminNote:'dawayo:ref',earnPoint:50}],meta:{pagination:{hasNext:false}}});
+  return Response.json({success:true,data:[{id:'foreign',shopifyCustomerId:43,adminNote:'dawayo:ref',earnPoint:50},{id:'wrong-amount',shopifyCustomerId:42,adminNote:'dawayo:ref',earnPoint:100},{id:'confirmed',shopifyCustomerId:42,adminNote:'dawayo:ref',type:'earn_point',oldPoint:100,newPoint:150}],meta:{pagination:{hasNext:false}}});
  }});
  assert.deepEqual(await loyalty.reconcile({shop,customerId,reference:'dawayo:ref',points:50,createdAt:'2026-10-21T10:00:00Z'}),{transactionId:'confirmed'});assert.equal(pages,2);
 });
@@ -149,4 +149,104 @@ test('Joy tier ladder and the customer tier come from Joy itself, cached and val
  assert.equal(out.tiers.length,2);assert.equal(out.tier.name,'Customer');
  const down={...provider(),tiers:async()=>{throw Error('joy down');}};
  assert.equal((await customerLoyalty({db,loyalty:down,shop,request,customerId})).tiers,null);
+});
+
+test('Joy history is customer scoped and exposes only safe transaction fields', async () => {
+ const paths=[]; const row={id:'txn_1',shopifyCustomerId:42,oldPoint:100,newPoint:150,createdAt:'2026-01-01T00:00:00Z',event:'earn',reason:'ATTENDANCE',email:'private@example.com',adminNote:'private'};
+ const loyalty=createJoyLoyalty({env,fetcher:async url=>{paths.push(url);if(url.endsWith('/whoami'))return ok({id:'joy-shop',isInstalled:true});if(url.includes('/customers/external/'))return ok({shopifyCustomerId:42,point:150,type:'member'});return Response.json({success:true,data:[row,{id:'tier_event',shopifyCustomerId:42,createdAt:row.createdAt,type:'update_tier'}],meta:{pagination:{hasNext:true}}});}});
+ const history=await loyalty.transactions({shop,customerId});assert.deepEqual(history,{items:[{id:'txn_1',change:50,createdAt:row.createdAt,event:'earn',reason:'ATTENDANCE'}],nextCursor:'tier_event'});assert.ok(paths.at(-1).includes('shopifyCustomerId=42'));
+ await assert.rejects(loyalty.transactions({shop,customerId,after:'bad cursor'}));
+ const foreign=createJoyLoyalty({env,fetcher:async url=>url.endsWith('/whoami')?ok({id:'joy-shop',isInstalled:true}):url.includes('/customers/external/')?ok({shopifyCustomerId:42,point:150}):ok([{...row,shopifyCustomerId:43}])});
+ await assert.rejects(foreign.transactions({shop,customerId}));
+});
+
+test('history pagination is restricted to a valid cursor', async () => {
+ const {db}=memory(), loyalty=provider();loyalty.transactions=async args=>({items:[{id:'own',change:-10,createdAt:'2026-01-01T00:00:00Z'}],nextCursor:null, owner:args.customerId});
+ const page=await customerLoyalty({db,loyalty,shop,customerId,request:new Request(request.url+'?historyCursor=abc')});assert.equal(page.history.owner,customerId);
+ await assert.rejects(customerLoyalty({db,loyalty,shop,customerId,request:new Request(request.url+'?historyCursor=bad%20cursor')}),{status:400});
+});
+
+test('Joy programs and coupons are scoped to the authenticated customer and filter inactive programs', async () => {
+ const fetcher=async url=>{
+  if(url.endsWith('/whoami'))return ok({id:'joy-shop',isInstalled:true});
+  if(url.includes('/customers/external/'))return ok({shopifyCustomerId:42,point:150,type:'member'});
+  if(url.includes('/programs/redemption'))return ok([{id:'on',title:'Reward',status:true,showLoyaltyPage:true,event:'amount_discount',spendPoint:100,earnAmount:1},{id:'off',title:'Disabled',status:false,showLoyaltyPage:true}]);
+  return ok([{id:'coupon',shopifyCustomerId:42,couponCode:'CODE',programTitle:'Reward',discountStatus:'active',email:'private@example.com'}]);
+ };
+ const loyalty=createJoyLoyalty({env,fetcher});
+ const programs=await loyalty.redemptionPrograms({shop,customerId});assert.equal(programs.length,1);assert.equal(programs[0].spendPoint,100);
+ const rewards=await loyalty.customerRewards({shop,customerId});assert.equal(rewards.items[0].code,'CODE');assert.equal(rewards.items[0].email,undefined);
+ const foreign=createJoyLoyalty({env,fetcher:async url=>url.endsWith('/whoami')?ok({id:'joy-shop',isInstalled:true}):url.includes('/customers/external/')?ok({shopifyCustomerId:42,point:150}):ok([{id:'bad',shopifyCustomerId:43,couponCode:'FOREIGN'}])});
+ await assert.rejects(foreign.customerRewards({shop,customerId}));
+});
+
+test('redemption retries preserve operation identity and cannot double spend or change amounts', async () => {
+ const {db}=memory(),loyalty=provider();let calls=0,programReads=0;const operationId='12345678-1234-4234-8234-123456789abc';
+ loyalty.redemptionPrograms=async()=>{programReads++;return programReads===1?[{id:'program1',event:'amount_discount',redeemType:'dynamic',spendPoint:100}]:[];};
+ loyalty.redeemHeadless=async args=>{calls++;assert.equal(args.operationId,operationId);assert.equal(args.points,200);if(calls===1)throw new Error('response interrupted');return {id:'r1',couponCode:'CODE',pointsSpent:200};};
+ const args={db,loyalty,shop,customerId,request,input:{action:'redeem',programId:'program1',points:200,operationId}};
+ await assert.rejects(customerLoyalty(args));
+ const result=await customerLoyalty(args);assert.equal(result.redemption.couponCode,'CODE');assert.equal(programReads,1);
+ assert.equal((await customerLoyalty(args)).redemption.id,'r1');assert.equal(calls,2);
+ await assert.rejects(customerLoyalty({...args,input:{...args.input,points:300}}),{status:409});
+});
+test('headless redemption mints a customer token and uses the same idempotency key', async () => {
+ const operationId='12345678-1234-4234-8234-123456789abc';let step=0;
+ const loyalty=createJoyLoyalty({env,fetcher:async(url,options)=>{step++;const body=JSON.parse(options.body);
+  if(url.endsWith('/auth/token')){assert.equal(body.shopifyToken,'shopify-customer-token');return ok({token:'headless-token'});}
+  assert.equal(options.headers.Authorization,'Bearer headless-token');assert.deepEqual(body,{programId:'p1',points:200,idempotencyKey:operationId});return ok({id:'reward',couponCode:'JOYCODE',pointsSpent:200});
+ }});
+ assert.deepEqual(await loyalty.redeemHeadless({shop,request,programId:'p1',points:200,operationId}),{id:'reward',couponCode:'JOYCODE',pointsSpent:200});assert.equal(step,2);
+});
+test('uncertain headless redemption never reports success', async()=>{
+ const loyalty=createJoyLoyalty({env,fetcher:async url=>url.endsWith('/auth/token')?ok({token:'headless-token'}):Promise.reject(Error('timeout'))});
+ await assert.rejects(loyalty.redeemHeadless({shop,request,programId:'p1',points:100,operationId:'12345678-1234-4234-8234-123456789abc'}),{code:'REDEEM_UNKNOWN'});
+});
+
+test('lookup-only redemption never creates or sends a redemption', async () => {
+ const {db,rows}=memory(), loyalty=provider();let calls=0;loyalty.redemptionPrograms=async()=>{calls++;return []};loyalty.redeemHeadless=async()=>{calls++;};
+ const input={action:'redeem',programId:'p1',points:100,operationId:'12345678-1234-4234-8234-123456789abc',lookupOnly:true};
+ await assert.rejects(customerLoyalty({db,loyalty,shop,customerId,request,input}),{status:404});assert.equal(calls,0);assert.equal(rows.length,0);
+});
+
+test('lookup-only returns a completed redemption and never resends a pending one', async () => {
+ const {db}=memory(),loyalty=provider();let calls=0;const operationId='12345678-1234-4234-8234-123456789abc';
+ loyalty.redemptionPrograms=async()=>[{id:'p1',event:'amount_discount',redeemType:'dynamic',spendPoint:100}];
+ loyalty.redeemHeadless=async()=>{calls++;if(calls===1)throw Error('timeout');return {id:'reward',couponCode:'CODE',pointsSpent:100};};
+ const input={action:'redeem',programId:'p1',points:100,operationId},args={db,loyalty,shop,customerId,request,input};
+ await assert.rejects(customerLoyalty(args));
+ await assert.rejects(customerLoyalty({...args,input:{...input,lookupOnly:true}}),{code:'REDEEM_PENDING'});assert.equal(calls,1);
+ await customerLoyalty(args);assert.equal(calls,2);
+ const result=await customerLoyalty({...args,input:{...input,lookupOnly:true}});assert.equal(result.redemption.id,'reward');assert.equal(calls,2);
+});
+
+test('one loyalty request shares Joy identity verification without caching between customers or requests', async () => {
+ let shops=0, customers=0;const {db}=memory();
+ const loyalty=createJoyLoyalty({env,fetcher:async url=>{
+  if(url.endsWith('/whoami')){shops++;return ok({id:'joy-shop',isInstalled:true});}
+  if(url.includes('/customers/external/')){customers++;return ok({shopifyCustomerId:Number(url.split('/').pop()),point:150,type:'member'});}
+  return ok([]);
+ }});
+ const args={db,loyalty,shop,customerId,request};
+ const first=await customerLoyalty(args);assert.equal(first.verified,true);assert.equal(shops,1);assert.equal(customers,1);
+ await customerLoyalty(args);assert.equal(shops,2);assert.equal(customers,2);
+ await customerLoyalty({...args,customerId:other});assert.equal(shops,3);assert.equal(customers,3);
+});
+
+test('Joy coupon pages use customer identity and validated cursors without repeating pages', async () => {
+ const seen=[];const loyalty=createJoyLoyalty({env,fetcher:async url=>{
+  if(url.endsWith('/whoami'))return ok({id:'joy-shop',isInstalled:true});
+  if(url.includes('/customers/external/'))return ok({shopifyCustomerId:42,point:150});
+  const query=new URL(url).searchParams;seen.push(query.get('after'));
+  if(!query.get('after'))return Response.json({success:true,data:[{id:'one',shopifyCustomerId:42,couponCode:'A'}],meta:{pagination:{hasNext:true}}});
+  return Response.json({success:true,data:[{id:'two',shopifyCustomerId:42,couponCode:'B'}],meta:{pagination:{hasNext:false}}});
+ }});
+ const first=await loyalty.customerRewards({shop,customerId});assert.equal(first.nextCursor,'one');
+ const second=await loyalty.customerRewards({shop,customerId,after:first.nextCursor});assert.equal(second.items[0].id,'two');assert.equal(second.nextCursor,null);assert.deepEqual(seen,[null,'one']);
+ await assert.rejects(loyalty.customerRewards({shop,customerId,after:'bad cursor'}));
+});
+test('coupon cursor endpoint rejects malformed cursors and preserves customer identity',async()=>{
+ const {db}=memory(),loyalty=provider();loyalty.customerRewards=async args=>({items:[],nextCursor:null,owner:args.customerId});
+ const response=await customerLoyalty({db,loyalty,shop,customerId,request:new Request(request.url+'?rewardsCursor=abc')});assert.equal(response.joyRewards.owner,customerId);
+ await assert.rejects(customerLoyalty({db,loyalty,shop,customerId,request:new Request(request.url+'?rewardsCursor=bad%20cursor')}),{status:400});
 });

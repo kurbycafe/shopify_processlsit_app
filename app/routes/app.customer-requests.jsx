@@ -72,7 +72,7 @@ export const action = async ({ request }) => {
     if (form.get("intent") === "conversation_message") {
       let photos; try { photos = JSON.parse(String(form.get("photos") || "[]")); } catch { throw new MobileApiError(400, "INVALID_INPUT", "사진 형식이 올바르지 않습니다."); }
       const result = await appendSupportMessage({ db: prisma, shop: session.shop, requestId: form.get("id"), sender: "admin", text: form.get("text"), messageId: form.get("messageId"), photos });
-      if (!result.duplicate) await dispatchMobileNotifications({ db: prisma, shop: session.shop, limit: 20 }).catch(() => {});
+      if (result.notificationQueued) await dispatchMobileNotifications({ db: prisma, shop: session.shop, limit: 20 }).catch(() => {});
       return result;
     }
     if (form.get("intent") === "conversation_internal") {

@@ -22,7 +22,7 @@ export const loader = async ({ request }) => {
 
   try {
     const shop = customerShop();
-    const config = await getStorefrontConfig(shop, { includeInactive: false, bypassCache: true });
+    const config = await getStorefrontConfig(shop, { includeInactive: false, bypassCache: true, includeRecipes: false });
     return Response.json(
       {
         success: true,

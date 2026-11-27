@@ -130,7 +130,7 @@ export async function listCustomerRequests({ db, shop, shopAliases = null, statu
     { id: { contains: query, mode: "insensitive" } },
     { customerId: { contains: query, mode: "insensitive" } },
     { orderId: { contains: query, mode: "insensitive" } },
-    ...["email", "message", "reason", "orderName", "companyName", "contactName"].map(key => ({ payload: { path: [key], string_contains: query, mode: "insensitive" } })),
+    ...["email", "message", "reason", "orderName", "companyName", "contactName", "vatId", "phone", "productName", "userName", "title", "content"].map(key => ({ payload: { path: [key], string_contains: query, mode: "insensitive" } })),
   ] } : {};
   const shopFilter = Array.isArray(shopAliases) && shopAliases.length > 1 ? { in: shopAliases } : shop;
   const records = await db.customerRequest.findMany({

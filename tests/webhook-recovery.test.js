@@ -25,6 +25,21 @@ test("inventory webhook responds 503 for API and dispatch failures so Shopify ca
   }
 });
 
+test("inventory webhook handles old numeric subscriptions and retries remaining batches", async () => {
+  for (const remaining of [false, true]) {
+    const variants = [];
+    const action = loadAction("webhooks.inventory.update.jsx", {
+      authenticate: { webhook: async () => ({ shop: "s.myshopify.com", topic: "inventory_levels/update", payload: { available: 1, inventory_item_id: 1 } }) },
+      unauthenticated: { admin: async () => ({ admin: { graphql: async () => ({ json: async () => ({ data: { inventoryItem: { variant: { id: "gid://shopify/ProductVariant/42" } } } }) }) } }) },
+      notifyPendingSubscribersForVariant: async () => ({ success: true, total: 0, skippedByThreshold: false }),
+      queueRestockPush: async ({ variantId, productId }) => { variants.push([variantId, productId]); return { more: remaining && variantId === "42" }; },
+      dispatchMobileNotifications: async () => {},
+    });
+    assert.equal((await action({ request: {} })).status, remaining ? 503 : 200);
+    assert.deepEqual(variants, [["gid://shopify/ProductVariant/42", null], ["42", null]]);
+  }
+});
+
 test("cancelled webhook retries failed mail even after the former 15-minute window", async () => {
   let verified = 0, sends = 0;
   const action = loadAction("webhooks.orders.cancelled.jsx", {

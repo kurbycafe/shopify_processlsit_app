@@ -145,12 +145,13 @@ test("notification read/write method contract includes GET and POST with no muta
 });
 test("arrival queries use real fields, page bounds and public response allowlists", async () => {
   const resolve = createCustomerResolver({ db: { container: { findMany: async (args) => {
-    assert.equal(args.take, 2);
+    if (args.where.id?.in) {
+      assert.equal(args.select.items.take, 101);
+      return args.where.id.in.map(id => ({ id, items: Array.from({ length: 101 }, (_, index) => ({ sku: String(index), productName: "Rice", barcode: "PRIVATE", expectedQty: 999 })) }));
+    }
+    assert.equal(args.take, 100);
     assert.equal(args.select.name, undefined);
-    assert.equal(args.select.items.select.shopifyName, undefined);
-    assert.equal(args.select.items.select.barcode, true, "barcodes are read only to link products");
-    assert.equal(args.select.items.select.expectedQty, undefined);
-    assert.equal(args.select.items.take, 101);
+    assert.equal(args.select.items, undefined);
     assert.deepEqual(args.where.status, { in: ["SCHEDULED", "IN_TRANSIT"] });
     assert.match(args.where.OR[0].scheduledDate.gte, /^\d{4}-\d{2}-\d{2}$/);
     assert.equal(args.where.OR.length, 1, "without a chosen receipt only the date window applies");
@@ -162,7 +163,7 @@ test("arrival queries use real fields, page bounds and public response allowlist
   assert.equal(result.containers.length, 1);
   assert.equal(result.containers[0].items.length, 100);
   assert.equal(result.containers[0].itemsTruncated, true);
-  assert.deepEqual(result.pagination, { hasNextPage: true, nextCursor: null });
+  assert.deepEqual(result.pagination, { hasNextPage: true, nextCursor: "c1" });
   assert.equal(JSON.stringify(result).includes("PRIVATE"), false);
   assert.equal(result.containers[0].containerCode, undefined);
   await assert.rejects(resolve({ request: req(null, "GET", "arrivals?limit=26"), resource: "arrivals", shop }), { status: 400 });

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState } from "react";
 import { useFetcher } from "react-router";
 import { useCursorRequests } from "../hooks/useCursorRequests.js";
 import {
@@ -30,6 +30,7 @@ const STATUS_TONES = {
 };
 
 export default function B2bRequestsManager() {
+  const [searchQuery, setSearchQuery] = useState("");
   const fetcher = useFetcher();
   const updateFetcher = useFetcher();
 
@@ -40,6 +41,7 @@ export default function B2bRequestsManager() {
     nextCursor,
     isLoading,
     errorMessage,
+    loadErrorMessage,
     handleStatusChange,
     handleNextPage,
     handleFirstPage,
@@ -47,13 +49,13 @@ export default function B2bRequestsManager() {
     fetcher,
     updateFetcher,
     initialStatus: "REQUESTED",
+    filterKey: searchQuery,
     buildLoadUrl: (status, cursor) =>
-      `/app/customer-requests?type=B2B&status=${encodeURIComponent(status)}${
+      `/app/customer-requests?type=B2B&status=${encodeURIComponent(status)}${searchQuery.trim() ? `&q=${encodeURIComponent(searchQuery.trim())}` : ""}${
         cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""
       }`,
   });
 
-  const [searchQuery, setSearchQuery] = useState("");
   const [showGuide, setShowGuide] = useState(true);
 
   const handleUpdateStatus = (id, nextStatus, applyTags = false) => {
@@ -63,24 +65,7 @@ export default function B2bRequestsManager() {
     );
   };
 
-  // Client-side search filtering
-  const filteredRequests = useMemo(() => {
-    if (!searchQuery.trim()) return rawRequests;
-    const q = searchQuery.toLowerCase().trim();
-    return rawRequests.filter((record) => {
-      const detail = record.payload || {};
-      const targets = [
-        record.id,
-        detail.companyName,
-        detail.vatId,
-        detail.contactName,
-        detail.email,
-        detail.phone,
-        detail.message,
-      ].filter(Boolean);
-      return targets.some((str) => String(str).toLowerCase().includes(q));
-    });
-  }, [rawRequests, searchQuery]);
+  const filteredRequests = rawRequests;
 
   return (
     <BlockStack gap="400">
@@ -198,7 +183,7 @@ export default function B2bRequestsManager() {
       )}
 
       {/* Empty State */}
-      {!isLoading && filteredRequests.length === 0 && (
+      {!isLoading && !loadErrorMessage && filteredRequests.length === 0 && (
         <Card>
           <EmptyState
             heading="신청 내역이 없습니다."

@@ -260,7 +260,8 @@ test("provider token rotation retains the current login binding and uses the lat
 });
 
 
-test("three compressed claim photos pass the actual API body limit and keep an exact attachment count", async () => {
+test("three compressed claim photos pass the actual API body limit and keep an exact attachment count", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ messageId: "test-only" }));
   const { db, rows } = memory();
   const resolve = createCustomerResolver({ db, verify: async () => owner });
   const photo = "data:image/jpeg;base64," + "A".repeat(90000);
@@ -399,6 +400,39 @@ test("queueRestockPush recovers productId or falls back to home target when prod
   const otherMsg = rows.find((r) => r.type === "MOBILE_NOTIFICATION" && r.customerId === other);
   assert.deepEqual(ownerMsg.payload.target, { type: "product", id: "gid://shopify/Product/777" });
   assert.deepEqual(otherMsg.payload.target, { type: "home" });
+});
+
+test("invalid legacy restock subscribers do not block later valid subscribers", async () => {
+  const { db, rows } = memory();
+  const variant = { id: "gid://shopify/ProductVariant/99", product: { id: "gid://shopify/Product/99" } };
+  for (let i = 0; i < 100; i++) {
+    await db.customerRequest.upsert({ where: { requestKey: `invalid-restock-${i}` }, create: {
+      shop, customerId: null, type: "MOBILE_RESTOCK", requestKey: `invalid-restock-${i}`,
+      status: "PENDING", payload: { variantId: variant.id, cycle: "legacy" },
+    }, update: {} });
+  }
+  await consent(db);
+  await saveMobileRestockInterest({ db, shop, customerId: owner, variant });
+  await drainRestockPushForVariant({ db, shop, variantId: variant.id });
+  assert.equal(rows.filter(row => row.type === "MOBILE_RESTOCK" && row.status === "INVALID").length, 100);
+  assert.equal(rows.filter(row => row.type === "MOBILE_NOTIFICATION" && row.customerId === owner).length, 1);
+  assert.equal(rows.find(row => row.type === "MOBILE_RESTOCK" && row.customerId === owner).status, "NOTIFIED");
+});
+
+test("concurrent duplicate restock requests preserve the pending cycle and a later subscription gets a fresh cycle", async () => {
+  const { db, rows } = memory();
+  const variant = { id: "gid://shopify/ProductVariant/98", product: { id: "gid://shopify/Product/98" } };
+  await consent(db);
+  await Promise.all(Array.from({ length: 5 }, () => saveMobileRestockInterest({ db, shop, customerId: owner, variant })));
+  const subscription = rows.find(row => row.type === "MOBILE_RESTOCK");
+  const firstCycle = subscription.payload.cycle;
+  await saveMobileRestockInterest({ db, shop, customerId: owner, variant });
+  assert.equal(subscription.payload.cycle, firstCycle);
+  await queueRestockPush({ db, shop, variantId: variant.id });
+  await saveMobileRestockInterest({ db, shop, customerId: owner, variant });
+  assert.notEqual(subscription.payload.cycle, firstCycle);
+  await queueRestockPush({ db, shop, variantId: variant.id });
+  assert.equal(rows.filter(row => row.type === "MOBILE_NOTIFICATION" && row.customerId === owner).length, 2);
 });
 
 test("iOS FCM device registration succeeds for account and guest devices while unsupported platforms fail", async () => {

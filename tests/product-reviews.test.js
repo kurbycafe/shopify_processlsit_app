@@ -10,7 +10,9 @@ function memoryDb() {
   const rows = [];
   const matches = (row, where = {}) => {
     if (where.type && row.type !== where.type) return false;
-    if (where.id && row.id !== where.id) return false;
+    if (typeof where.id === "string" && row.id !== where.id) return false;
+    if (where.id?.lt && !(row.id < where.id.lt)) return false;
+    if (where.OR && !where.OR.some(part => String(row.payload?.[part.payload.path[0]] || "").toLowerCase().includes(part.payload.string_contains.toLowerCase()))) return false;
     if (where.status?.not && row.status === where.status.not) return false;
     if (typeof where.status === "string" && row.status !== where.status) return false;
     if (where.payload?.path && row.payload?.[where.payload.path[0]] !== where.payload.equals) return false;
@@ -69,4 +71,12 @@ test("hidden reviews leave the app and the shop; admins can show or delete them"
   await adminDeleteReview({ db, shop: SHOP, id });
   assert.equal(db.rows.length, 0);
   await assert.rejects(adminDeleteReview({ db, shop: SHOP, id }), { status: 404 });
+});
+
+test("admin reviews paginate and search beyond the newest 200 without losing matches", async () => {
+ const db=memoryDb(); for(let i=0;i<230;i++) db.rows.push({id:`r${String(i).padStart(4,'0')}`,shop:SHOP,type:'PHOTO_REVIEW',status:'REQUESTED',createdAt:new Date(),payload:{comment:i===0?'rare old review':`review ${i}`,userName:'user'}});
+ let cursor=null,seen=[]; do { const page=await adminListReviews({db,shop:SHOP,cursor,take:30});seen.push(...page.reviews.map(row=>row.id));cursor=page.nextCursor; } while(cursor);
+ assert.equal(seen.length,230); assert.equal(new Set(seen).size,230);
+ const found=await adminListReviews({db,shop:SHOP,query:'rare old'});assert.equal(found.reviews[0].id,'r0000');
+ await assert.rejects(adminListReviews({db,shop:SHOP,cursor:'../bad'}),{status:400});
 });

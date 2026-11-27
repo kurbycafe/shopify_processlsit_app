@@ -12,12 +12,18 @@ export function useCursorRequests({
   updateFetcher,
   buildLoadUrl,
   initialStatus = "ALL",
+  filterKey = "",
   onUpdateSuccess,
   hooks = DEFAULT_REACT_HOOKS,
 }) {
   const [statusFilter, setStatusFilter] = hooks.useState(initialStatus);
   const [currentCursor, setCurrentCursor] = hooks.useState(null);
+  const [appliedFilterKey, setAppliedFilterKey] = hooks.useState(filterKey);
+  const filterPending = appliedFilterKey !== filterKey;
   const prevUpdateState = hooks.useRef(updateFetcher.state);
+  const previousFilterKey = hooks.useRef(filterKey);
+  const statusRef = hooks.useRef(statusFilter);
+  statusRef.current = statusFilter;
   const buildLoadUrlRef = hooks.useRef(buildLoadUrl);
   const onUpdateSuccessRef = hooks.useRef(onUpdateSuccess);
   buildLoadUrlRef.current = buildLoadUrl;
@@ -34,13 +40,20 @@ export function useCursorRequests({
   }, [statusFilter]);
 
   hooks.useEffect(() => {
+    if (previousFilterKey.current === filterKey) return;
+    previousFilterKey.current = filterKey;
+    const timer = setTimeout(() => { setCurrentCursor(null); setAppliedFilterKey(filterKey); loadRequests(statusRef.current, null); }, 350);
+    return () => clearTimeout(timer);
+  }, [filterKey]);
+
+  hooks.useEffect(() => {
     if (
       prevUpdateState.current !== "idle" &&
       updateFetcher.state === "idle" &&
       updateFetcher.data?.success
     ) {
       onUpdateSuccessRef.current?.(updateFetcher.data);
-      loadRequests(statusFilter, currentCursor);
+      loadRequests(statusFilter, filterPending ? null : currentCursor);
     }
     prevUpdateState.current = updateFetcher.state;
     // Intentionally reacts only to updateFetcher transitions.
@@ -55,15 +68,16 @@ export function useCursorRequests({
     currentCursor,
     rawRequests,
     nextCursor,
-    isLoading: fetcher.state !== "idle",
+    isLoading: filterPending || fetcher.state !== "idle",
     errorMessage: fetcher.data?.error || updateFetcher.data?.error || null,
+    loadErrorMessage: fetcher.data?.error || null,
     loadRequests,
     handleStatusChange: (newStatus) => {
       setStatusFilter(newStatus);
       setCurrentCursor(null);
     },
     handleNextPage: () => {
-      if (!nextCursor) return;
+      if (filterPending || fetcher.state !== "idle" || !nextCursor) return;
       setCurrentCursor(nextCursor);
       loadRequests(statusFilter, nextCursor);
     },

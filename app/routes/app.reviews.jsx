@@ -87,6 +87,7 @@ export function ReviewsManager({ active = true }) {
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [cursor, setCursor] = useState(null);
+  const [previousCursors, setPreviousCursors] = useState([]);
   const [photo, setPhoto] = useState(null);
   const [deleting, setDeleting] = useState(null);
 
@@ -119,7 +120,7 @@ export function ReviewsManager({ active = true }) {
 
   const data = listFetcher.data || { reviews: [], nextCursor: null, source, visibility, query: submittedQuery, error: null };
   const tab = (currentVal, setter, value, label) => (
-    <Button pressed={currentVal === value} onClick={() => { setCursor(null); setter(value); }}>{label}</Button>
+    <Button pressed={currentVal === value} onClick={() => { setCursor(null); setPreviousCursors([]); setter(value); }}>{label}</Button>
   );
 
   return (
@@ -137,7 +138,7 @@ export function ReviewsManager({ active = true }) {
             <ButtonGroup variant="segmented">{tab(source, setSource, "all", "전체")}{tab(source, setSource, "app", "앱")}{tab(source, setSource, "web", "웹")}</ButtonGroup>
             <ButtonGroup variant="segmented">{tab(visibility, setVisibility, "all", "모두")}{tab(visibility, setVisibility, "public", "공개")}{tab(visibility, setVisibility, "hidden", "숨김")}</ButtonGroup>
           </InlineStack>
-          <form onSubmit={(event) => { event.preventDefault(); setCursor(null); setSubmittedQuery(query.trim()); }}>
+          <form onSubmit={(event) => { event.preventDefault(); setCursor(null); setPreviousCursors([]); setSubmittedQuery(query.trim()); }}>
             <TextField label="검색" labelHidden value={query} onChange={setQuery} placeholder="상품명, 작성자, 내용으로 검색" autoComplete="off" connectedRight={<Button submit>검색</Button>} />
           </form>
         </BlockStack>
@@ -150,7 +151,7 @@ export function ReviewsManager({ active = true }) {
         ) : (
           <BlockStack gap="300">
             {data.reviews.map((review) => <ReviewRow key={review.id} review={review} onPhoto={setPhoto} onDelete={setDeleting} actionUrl="/app/reviews" />)}
-            {data.nextCursor && <InlineStack align="center"><Button onClick={() => setCursor(data.nextCursor)}>다음 페이지</Button></InlineStack>}
+            <InlineStack align="center" gap="200">{cursor && <Button onClick={() => { setCursor(previousCursors.at(-1) ?? null); setPreviousCursors(current => current.slice(0, -1)); }}>이전 페이지</Button>}{data.nextCursor && <Button onClick={() => { setPreviousCursors(current => [...current, cursor]); setCursor(data.nextCursor); }}>다음 페이지</Button>}</InlineStack>
           </BlockStack>
         )}
       </Card>

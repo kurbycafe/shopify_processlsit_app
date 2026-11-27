@@ -1,5 +1,6 @@
 import { queueCustomerNotification } from "./mobileNotificationQueue.server.js";
 import { pushKey, validCustomerId } from "./mobilePushPolicy.server.js";
+import { randomUUID } from "node:crypto";
 
 const gid = (type, value) => /^\d+$/.test(String(value || "")) ? `gid://shopify/${type}/${value}` : /^gid:\/\/shopify\/[A-Za-z]+\/\d+$/.test(value || "") && value.includes(`/${type}/`) ? value : null;
 export const FULFILLMENT_NOTIFICATION_QUERY = `query MobilePushOrder($id: ID!) { order(id: $id) { id name customer { id } } }`;
@@ -78,21 +79,31 @@ export async function queueInspectionPush({ db, shop, order, status, items = [],
 }
 
 export async function queueSupportReplyPush({ db, shop, id, reply, messageId }) {
-  if (!reply?.trim()) return;
+  if (!reply?.trim()) return { queued: false, reason: 'EMPTY_REPLY' };
   const record = await db.customerRequest.findFirst({ where: { id, shop, type: { in: ["SUPPORT", "CLAIM", "RETURN"] } } });
-  if (!validCustomerId(record?.customerId)) return;
+  if (!validCustomerId(record?.customerId)) return { queued: false, reason: 'CUSTOMER_NOT_LINKED' };
   const cleanReply = reply.trim();
   const preview = cleanReply.length > 80 ? cleanReply.slice(0, 80) + "..." : cleanReply;
-  await queueCustomerNotification({ db, shop, customerId: record.customerId, category: "SUPPORT", eventKey: `reply:${id}:${messageId || pushKey(reply)}`,
+  return queueCustomerNotification({ db, shop, customerId: record.customerId, category: "SUPPORT", eventKey: `reply:${id}:${messageId || pushKey(reply)}`,
     title: "고객센터 답변", body: preview || "문의하신 내용에 답변이 등록되었습니다.", target: { type: "support", id } });
 }
 
 export async function saveMobileRestockInterest({ db, shop, customerId, variant }) {
   const requestKey = pushKey(shop, "MOBILE_RESTOCK", customerId, variant.id);
-  const existing = await db.customerRequest.findUnique({ where: { requestKey } });
-  if (existing?.status === "PENDING") return;
-  const payload = { variantId: variant.id, productId: variant.product?.id || null, cycle: new Date().toISOString() };
-  await db.customerRequest.upsert({ where: { requestKey }, create: { shop, customerId, type: "MOBILE_RESTOCK", requestKey, status: "PENDING", payload }, update: { status: "PENDING", payload } });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const payload = { variantId: variant.id, productId: variant.product?.id || null, cycle: randomUUID() };
+    let existing;
+    try {
+      existing = await db.customerRequest.upsert({ where: { requestKey }, create: { shop, customerId, type: "MOBILE_RESTOCK", requestKey, status: "PENDING", payload }, update: {} });
+    } catch (error) {
+      if (error?.code === "P2002") continue;
+      throw error;
+    }
+    if (existing.status === "PENDING") return;
+    const updated = await db.customerRequest.updateMany({ where: { id: existing.id, shop, status: existing.status, updatedAt: existing.updatedAt }, data: { status: "PENDING", payload } });
+    if (updated.count === 1) return;
+  }
+  throw new Error("Restock subscription changed concurrently; please retry.");
 }
 
 const isProductGid = (value) => typeof value === "string" && /^gid:\/\/shopify\/Product\/\d+$/.test(value);
@@ -100,7 +111,12 @@ const isProductGid = (value) => typeof value === "string" && /^gid:\/\/shopify\/
 export async function queueRestockPush({ db, shop, variantId, productId, productTitle }) {
   const records = await db.customerRequest.findMany({ where: { shop, type: "MOBILE_RESTOCK", status: "PENDING", payload: { path: ["variantId"], equals: variantId } }, orderBy: { id: "asc" }, take: 100 });
   for (const record of records) {
-    if (!validCustomerId(record.customerId)) continue;
+    if (!validCustomerId(record.customerId)) {
+      // Quarantine malformed legacy subscriptions so they cannot occupy every
+      // batch and block valid subscribers behind them. Preserve concurrent edits.
+      await db.customerRequest.updateMany({ where: { id: record.id, shop, status: "PENDING", updatedAt: record.updatedAt }, data: { status: "INVALID" } });
+      continue;
+    }
     const resolvedProductId = isProductGid(productId) ? productId : isProductGid(record.payload?.productId) ? record.payload.productId : null;
     const target = resolvedProductId ? { type: "product", id: resolvedProductId } : { type: "home" };
     await queueCustomerNotification({ db, shop, customerId: record.customerId, category: "RESTOCK", eventKey: `restock:${record.id}:${record.payload.cycle}`,

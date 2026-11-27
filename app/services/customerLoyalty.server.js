@@ -47,6 +47,35 @@ export async function rewardClaim({ db, loyalty, shop, customerId, subject, poin
 }
 export async function customerLoyalty({ db, loyalty, shop, request, customerId, input, customerQuery }) {
   if (input !== undefined) {
+    if (input.action === "redeem") {
+      if (!loyalty?.redeemHeadless || !loyalty?.redemptionPrograms) throw new MobileApiError(503, "LOYALTY_UNAVAILABLE", "포인트 교환을 이용할 수 없습니다.");
+      const { programId, points, operationId } = input;
+      if (typeof programId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(programId) ||
+          !Number.isSafeInteger(points) || points < 1 || points > 10000000 ||
+          typeof operationId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId))
+        throw new MobileApiError(400, "INVALID_INPUT", "교환 정보를 확인해주세요.");
+      const requestKey = hash([shop, "LOYALTY_REDEMPTION", customerId, operationId]);
+      const where = { requestKey, shop, customerId, type: "LOYALTY_REDEMPTION" };
+      let record = await db.customerRequest.findFirst({ where });
+      if (!record && input.lookupOnly === true)
+        throw new MobileApiError(404, "REDEEM_NOT_FOUND", "교환 요청을 찾지 못했습니다. 포인트 내역을 확인해주세요.");
+      if (!record) {
+        const programs = await loyalty.redemptionPrograms({ shop, customerId });
+        const program = programs.find(p => p.id === programId && p.event === "amount_discount" && p.redeemType === "dynamic");
+        if (!program || !program.spendPoint || points % program.spendPoint !== 0)
+          throw new MobileApiError(400, "INVALID_INPUT", "이 보상은 선택한 포인트로 교환할 수 없습니다.");
+        record = await db.customerRequest.upsert({ where: { requestKey }, create: { ...where, status: "PENDING", payload: { programId, points } }, update: {} });
+      }
+      if (record.payload.programId !== programId || record.payload.points !== points)
+        throw new MobileApiError(409, "REDEEM_CONFLICT", "이전 교환 요청과 정보가 다릅니다.");
+      if (record.status === "COMPLETED" && record.payload.redemption) return { redemption: record.payload.redemption };
+      if (input.lookupOnly === true) throw new MobileApiError(409, "REDEEM_PENDING", "교환 내역을 확인하거나 고객센터에 문의해주세요.");
+      if (Date.now() - new Date(record.createdAt).getTime() >= 23 * 60 * 60 * 1000)
+        throw new MobileApiError(409, "REDEEM_EXPIRED", "교환 내역을 확인하거나 고객센터에 문의해주세요.");
+      const redemption = await loyalty.redeemHeadless({ shop, customerId, request, programId, points, operationId });
+      await db.customerRequest.updateMany({ where, data: { status: "COMPLETED", payload: { ...record.payload, redemption } } });
+      return { redemption };
+    }
     if (input.reviewId !== undefined) {
       if (typeof input.reviewId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.reviewId)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid review receipt.");
       const review = await db.customerRequest.findFirst({ where: { id: input.reviewId, shop, customerId, type: "PHOTO_REVIEW", status: { not: "CLOSED" } } });
@@ -62,17 +91,33 @@ export async function customerLoyalty({ db, loyalty, shop, request, customerId, 
     return { reward, balance };
   }
   if (!loyalty) throw new MobileApiError(503, "LOYALTY_UNAVAILABLE", "포인트 서비스 설정을 확인해주세요.");
-  const [balance, records, reviews, tiers] = await Promise.all([
-    loyalty.balance({ shop, customerId, request }).catch(() => ({ points: null, verified: false, source: "JOY", checkedAt: null })),
+  const rewardsCursor = new URL(request.url).searchParams.get("rewardsCursor");
+  if (rewardsCursor !== null) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(rewardsCursor)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid rewards cursor.");
+    if (!loyalty.customerRewards) throw new MobileApiError(503, "LOYALTY_UNAVAILABLE", "쿠폰을 불러오지 못했습니다.");
+    return { joyRewards: await loyalty.customerRewards({ shop, customerId, after: rewardsCursor }) };
+  }
+  const historyCursor = new URL(request.url).searchParams.get("historyCursor");
+  if (historyCursor !== null) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(historyCursor)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid history cursor.");
+    if (!loyalty.transactions) throw new MobileApiError(503, "LOYALTY_UNAVAILABLE", "포인트 내역을 불러오지 못했습니다.");
+    return { history: await loyalty.transactions({ shop, customerId, after: historyCursor }) };
+  }
+  const context = new Map(); // Per request only: never cache identity across customers or requests.
+  const [balance, records, reviews, tiers, history, redemptionPrograms, joyRewards] = await Promise.all([
+    loyalty.balance({ shop, customerId, request, context }).catch(() => ({ points: null, verified: false, source: "JOY", checkedAt: null })),
     db.customerRequest.findMany({ where: { shop, customerId, type: "LOYALTY_CLAIM" }, orderBy: { createdAt: "desc" }, take: 50 }),
     db.customerRequest.findMany({ where: { shop, customerId, type: "PHOTO_REVIEW", status: { not: "CLOSED" } }, orderBy: { createdAt: "desc" }, take: 50 }),
     // Tier ladder is optional: points and history stay available when Joy tiers cannot be read.
     loyalty.tiers ? loyalty.tiers({ shop }).catch(() => null) : null,
+    loyalty.transactions ? loyalty.transactions({ shop, customerId, context }).catch(() => null) : null,
+    loyalty.redemptionPrograms ? loyalty.redemptionPrograms({ shop, customerId, context }).catch(() => null) : null,
+    loyalty.customerRewards ? loyalty.customerRewards({ shop, customerId, context }).catch(() => null) : null,
   ]);
   const subjects = new Set(records.map(record => record.payload.subject));
   const reviewChecks = reviews.filter(review => /^gid:\/\/shopify\/Product\/\d+$/.test(review.payload.productId || "") && !subjects.has(`review:${review.payload.productId}`))
     .map(review => ({ id: review.id, title: review.payload.dishName, createdAt: review.createdAt }));
-  return { ...balance, tiers, policy: LOYALTY_POLICY, earningAvailable: loyalty.configured(), claims: records.map(receipt), reviewChecks };
+  return { ...balance, tiers, history, redemptionPrograms, joyRewards, policy: LOYALTY_POLICY, earningAvailable: loyalty.configured(), claims: records.map(receipt), reviewChecks };
 }
 
 export const REVIEW_PURCHASE_QUERY = `query MobileReviewPurchase($after: String) {

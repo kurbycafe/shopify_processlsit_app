@@ -76,24 +76,25 @@ export async function createReview({ db, shop, customerId, input, source }) {
 // ---- Admin -------------------------------------------------------------
 
 export async function adminListReviews({ db, shop, source = "all", visibility = "all", query = "", cursor = null, take = 30 }) {
+  if (cursor && !/^[a-zA-Z0-9_-]{1,100}$/.test(cursor)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid review cursor.");
+  if (!Number.isInteger(take) || take < 1 || take > 100 || typeof query !== "string" || query.length > 100) throw new MobileApiError(400, "INVALID_INPUT", "Invalid review search.");
   const where = {
     shop: { in: getShopAliases(shop) }, type: "PHOTO_REVIEW",
+    ...(cursor ? { id: { lt: cursor } } : {}),
+    ...(query.trim() ? { OR: ["comment", "userName", "productTitle", "dishName"].map(field => ({ payload: { path: [field], string_contains: query.trim(), mode: "insensitive" } })) } : {}),
     ...(visibility === "public" ? { status: { not: "CLOSED" } } : visibility === "hidden" ? { status: "CLOSED" } : {}),
     // Older app reviews have no source field, so "app" means "not web".
     ...(source === "web" ? { payload: { path: ["source"], equals: "web" } } : source === "app" ? { NOT: { payload: { path: ["source"], equals: "web" } } } : {}),
   };
   const rows = await db.customerRequest.findMany({
-    where, orderBy: { id: "desc" }, take: 200,
+    where, orderBy: { id: "desc" }, take: take + 1,
     select: { id: true, status: true, customerId: true, payload: true, createdAt: true },
   });
-  const needle = query.trim().toLowerCase();
-  const matched = needle ? rows.filter((row) => JSON.stringify([row.payload?.comment, row.payload?.userName, row.payload?.productTitle, row.payload?.dishName]).toLowerCase().includes(needle)) : rows;
-  const start = cursor ? matched.findIndex((row) => row.id === cursor) + 1 : 0;
-  const page = matched.slice(start, start + take);
+  const page = rows.slice(0, take);
   const counts = await reactionCounts(db, shop, "PHOTO_REVIEW", page.map((row) => row.id));
   return {
     reviews: page.map((row) => ({ ...publicReview(row, counts.get(row.id) || 0), hidden: row.status === "CLOSED", customerId: row.customerId, productTitle: row.payload?.productTitle || "", createdAt: row.createdAt })),
-    nextCursor: start + take < matched.length ? page.at(-1)?.id : null,
+    nextCursor: rows.length > take ? page.at(-1)?.id : null,
   };
 }
 

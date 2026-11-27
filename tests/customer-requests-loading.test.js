@@ -42,7 +42,7 @@ test('query state changes and replies do not restart the initial request', () =>
   page.render(); assert.equal(page.loads.length, 1);
   page.query.state = 'idle'; page.query.data = { requests: [], nextCursor: null };
   page.render(); page.render(); assert.equal(page.loads.length, 1);
-  page.state[0] = 'CLOSED'; page.render(); assert.equal(page.loads.length, 2);
+  page.state[2] = 'CLOSED'; page.render(); assert.equal(page.loads.length, 2);
   assert.match(page.loads[1], /status=CLOSED/);
 });
 test('a successful update refreshes once, while a failed update does not refetch', () => {
@@ -65,4 +65,26 @@ test('support records open their own conversation even when replies are managed 
   const tree = page.render(props);
   const find = node => { if (!node || typeof node !== 'object') return null; if (node.type === 'Button' && node.props.children.includes('대화 내역 보기 · 답변하기')) return node; for (const child of node.props?.children?.flat(Infinity) || []) { const found = find(child); if (found) return found; } return null; };
   const button = find(tree); assert.ok(button); button.props.onClick(); assert.equal(opened, 'request-123');
+});
+
+test('a failed inquiry load shows the error without claiming the list is empty', () => {
+  const page = screen(); page.render();
+  page.query.state = 'idle'; page.query.data = { requests: [], error: '불러오지 못했습니다.' };
+  const tree = page.render();
+  const types = [];
+  const visit = node => { if (!node || typeof node !== 'object') return; types.push(node.type); for (const child of node.props?.children?.flat(Infinity) || []) visit(child); };
+  visit(tree);
+  assert.ok(types.includes('Banner'));
+  assert.ok(!types.includes('EmptyState'));
+});
+
+test('changing search hides previous page while the new filter is pending', () => {
+  const page = screen(); page.render();
+  page.query.state = 'idle'; page.query.data = { requests: [{ id:'old', type:'SUPPORT', payload:{} }], nextCursor:'old-cursor' };
+  page.render();
+  page.state[1] = 'new search';
+  const tree = page.render(); const types=[];
+  const visit=node=>{if(!node || typeof node!=='object')return;types.push(node.type);for(const child of node.props?.children?.flat(Infinity)||[])visit(child);};visit(tree);
+  assert.ok(types.includes('Spinner'));
+  assert.ok(!types.includes('EmptyState'));
 });

@@ -235,32 +235,54 @@ export function createCustomerResolver({ db, verify, graphql, customerQuery, res
     // until Odoo marks them done; long-forgotten manual entries do not.
     const since = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
     const { selection, overrides } = await arrivalSettings(db, shop);
-    const configured = Boolean(selection) || Object.keys(overrides).length > 0;
     const today = new Date().toISOString().slice(0, 10);
-    const listed = await db.container.findMany({
+    if (page.after && !/^[a-zA-Z0-9_-]{1,100}$/.test(page.after)) throw new MobileApiError(400, "INVALID_CURSOR", "Invalid arrivals cursor.");
+    const listed = [];
+    let databaseCursor = null;
+    for (let batch = 0; batch < 200; batch++) {
+    const part = await db.container.findMany({
+      ...(databaseCursor ? { cursor: { id: databaseCursor }, skip: 1 } : {}),
       // A receipt chosen on the admin page stays even when Odoo's date has passed.
       where: { shop: { in: getShopAliases(shop) }, status: { in: ["SCHEDULED", "IN_TRANSIT"] },
         OR: [{ scheduledDate: { gte: since } }, ...(selection?.shown.length ? [{ containerRef: { in: selection.shown } }] : [])] },
-      orderBy: [{ scheduledDate: "asc" }, { id: "asc" }], take: configured ? 100 : page.first + 1,
+      orderBy: [{ scheduledDate: "asc" }, { id: "asc" }], take: 100,
       select: {
         id: true, containerRef: true, status: true, arrivalKind: true, scheduledDate: true, syncedAt: true,
-        items: { orderBy: { id: "asc" }, take: ARRIVAL_ITEM_LIMIT + 1, select: { sku: true, barcode: true, productName: true } },
       },
     });
+    listed.push(...part);
+    if (part.length < 100) break;
+    const next = part.at(-1)?.id;
+    if (!next || next === databaseCursor || batch === 199) throw new MobileApiError(503, "ARRIVALS_UNAVAILABLE", "Unable to read all arrivals safely.");
+    databaseCursor = next;
+    }
     // Only the arrivals (and items) chosen on the admin arrivals page, inside
     // their display window, with the admin's date, kind and item order.
     const containers = listed
       .filter((c) => isArrivalShown(selection, c.containerRef) && arrivalInWindow(overrides[c.containerRef], today))
       .map((c) => {
         const override = overrides[c.containerRef] || {};
-        const itemSetting = (item) => override.items?.[arrivalItemKey(c.containerRef, item)] || {};
-        const items = (c.items || []).filter((item) => isArrivalItemShown(selection, c.containerRef, item))
-          .map((item, index) => ({ item, index, setting: itemSetting(item) }))
-          .sort((a, b) => (Number(Boolean(b.setting.featured)) - Number(Boolean(a.setting.featured))) || ((a.setting.order ?? 1000) - (b.setting.order ?? 1000)) || (a.index - b.index));
-        return { ...c, override, items, scheduledDate: override.date || c.scheduledDate };
+        return { ...c, override, scheduledDate: override.date || c.scheduledDate };
       })
       .sort((a, b) => String(a.scheduledDate || "9999").localeCompare(String(b.scheduledDate || "9999")));
-    const visible = containers.slice(0, page.first);
+    const cursorIndex = page.after ? containers.findIndex(container => container.id === page.after) : -1;
+    if (page.after && cursorIndex < 0) throw new MobileApiError(400, "INVALID_CURSOR", "Arrival list changed. Refresh to continue.");
+    const start = page.after ? cursorIndex + 1 : 0;
+    const selected = containers.slice(start, start + page.first);
+    const detailRows = selected.length ? await db.container.findMany({
+      where: { shop: { in: getShopAliases(shop) }, id: { in: selected.map(c => c.id) } },
+      select: { id: true, items: { orderBy: { id: "asc" }, take: ARRIVAL_ITEM_LIMIT + 1, select: { sku: true, barcode: true, productName: true } } },
+    }) : [];
+    const detailById = new Map(detailRows.map(row => [row.id, row]));
+    const visible = selected.map(c => {
+      const detail = detailById.get(c.id);
+      if (!detail) throw new MobileApiError(503, "ARRIVALS_UNAVAILABLE", "Arrival details changed. Please retry.");
+      const itemSetting = item => c.override.items?.[arrivalItemKey(c.containerRef, item)] || {};
+      const items = (detail.items || []).filter(item => isArrivalItemShown(selection, c.containerRef, item))
+        .map((item, index) => ({ item, index, setting: itemSetting(item) }))
+        .sort((a, b) => (Number(Boolean(b.setting.featured)) - Number(Boolean(a.setting.featured))) || ((a.setting.order ?? 1000) - (b.setting.order ?? 1000)) || (a.index - b.index));
+      return { ...c, items };
+    });
     const codeOf = arrivalItemCode;
     const products = await resolveArrivalSkus({ graphql, shop, codes: visible.flatMap((c) => c.items.map(({ item }) => codeOf(item))) });
     return {
@@ -275,7 +297,7 @@ export function createCustomerResolver({ db, verify, graphql, customerQuery, res
         })),
         itemsTruncated: c.items.length > ARRIVAL_ITEM_LIMIT,
       })),
-      pagination: { hasNextPage: containers.length > page.first, nextCursor: null },
+      pagination: { hasNextPage: containers.length > start + page.first, nextCursor: containers.length > start + page.first ? visible.at(-1)?.id : null },
     };
   }
   if (resource === "b2b-inquiry") {
@@ -291,7 +313,7 @@ export function createCustomerResolver({ db, verify, graphql, customerQuery, res
   }
   if (resource === "subscription-request") {
     const input=await readJsonPayload(request,8192);
-    const config=await getStorefrontConfig(shop,{db});
+    const config=await getStorefrontConfig(shop,{db,includeRecipes:false});
     const plan=config.subscriptionPlans.find(item=>item.id===input.planId && item.isActive!==false);
     if(!plan)throw new MobileApiError(404,"PLAN_NOT_FOUND","Subscription plan is unavailable.");
     return saveSubscriptionRequest({db,shop,request,verify,input:{...input,planId:plan.id,planTitle:plan.titleKo||plan.titleDe||plan.titleEn,price:plan.price}});

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState } from "react";
 import { useFetcher } from "react-router";
 import { useCursorRequests } from "../hooks/useCursorRequests.js";
 import {
@@ -56,6 +56,8 @@ const TYPE_TONES = {
 };
 
 export default function CustomerRequestsManager({ readOnlyReplies = false, onOpenConversation } = {}) {
+  const [typeFilter, setTypeFilter] = useState("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
   const fetcher = useFetcher();
   const updateFetcher = useFetcher();
 
@@ -66,6 +68,7 @@ export default function CustomerRequestsManager({ readOnlyReplies = false, onOpe
     nextCursor,
     isLoading,
     errorMessage,
+    loadErrorMessage,
     handleStatusChange,
     handleNextPage,
     handleFirstPage,
@@ -73,14 +76,13 @@ export default function CustomerRequestsManager({ readOnlyReplies = false, onOpe
     fetcher,
     updateFetcher,
     initialStatus: "REQUESTED",
+    filterKey: `${typeFilter}:${searchQuery}`,
     buildLoadUrl: (status, cursor) =>
-      `/app/customer-requests?status=${encodeURIComponent(status)}${
+      `/app/customer-requests?status=${encodeURIComponent(status)}${typeFilter !== "ALL" ? `&type=${encodeURIComponent(typeFilter)}` : ""}${searchQuery.trim() ? `&q=${encodeURIComponent(searchQuery.trim())}` : ""}${
         cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""
       }`,
   });
 
-  const [typeFilter, setTypeFilter] = useState("ALL");
-  const [searchQuery, setSearchQuery] = useState("");
   const [selectedPhoto, setSelectedPhoto] = useState(null);
   const [replyDrafts, setReplyDrafts] = useState({});
 
@@ -100,35 +102,7 @@ export default function CustomerRequestsManager({ readOnlyReplies = false, onOpe
     );
   };
 
-  // Client-side filtering by type and search query
-  const filteredRequests = useMemo(() => {
-    return rawRequests.filter((record) => {
-      if (typeFilter !== "ALL" && record.type !== typeFilter) {
-        return false;
-      }
-      if (!searchQuery.trim()) return true;
-
-      const q = searchQuery.toLowerCase().trim();
-      const detail = record.payload || {};
-      const searchTargets = [
-        record.id,
-        record.customerId,
-        record.orderId,
-        record.type,
-        detail.email,
-        detail.contactName,
-        detail.companyName,
-        detail.message,
-        detail.reason,
-        detail.productName,
-        detail.userName,
-        detail.title,
-        detail.content,
-      ].filter(Boolean);
-
-      return searchTargets.some((str) => String(str).toLowerCase().includes(q));
-    });
-  }, [rawRequests, typeFilter, searchQuery]);
+  const filteredRequests = rawRequests;
 
   return (
     <BlockStack gap="400">
@@ -196,7 +170,7 @@ export default function CustomerRequestsManager({ readOnlyReplies = false, onOpe
 
             <TextField
               label="검색 (이메일, 주문번호, 고객ID, 내용)"
-              helpText="검색은 현재 불러온 페이지의 항목에 적용됩니다."
+              helpText="전체 접수 내역을 검색합니다."
               value={searchQuery}
               onChange={setSearchQuery}
               placeholder="예: 주문번호, 이메일, 작성자명"
@@ -228,7 +202,7 @@ export default function CustomerRequestsManager({ readOnlyReplies = false, onOpe
       )}
 
       {/* Empty State */}
-      {!isLoading && filteredRequests.length === 0 && (
+      {!isLoading && !loadErrorMessage && filteredRequests.length === 0 && (
         <Card>
           <EmptyState
             heading="해당하는 접수 내역이 없습니다."

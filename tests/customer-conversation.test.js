@@ -38,6 +38,23 @@ test('admin replies preserve prior conversation and current legacy reply field',
  assert.equal(row.payload.reply,'새 답변'); assert.equal(row.payload.conversation.length,2); assert.equal(row.status,'REVIEWING');
 });
 
+test('retrying a saved reply retries failed notification without duplicating the message', async () => {
+ const {db,row}=fixture();let calls=0;
+ const enqueue=async()=>{if(++calls===1)throw Error('queue offline');return {queued:true};};
+ const args={db,shop,requestId:'req1',sender:'admin',text:'답변',messageId:'retry-1',enqueue};
+ const first=await appendSupportMessage(args);
+ assert.equal(first.notificationQueued,false);assert.equal(first.notificationReason,'QUEUE_FAILED');
+ const retry=await appendSupportMessage(args);
+ assert.equal(retry.duplicate,true);assert.equal(retry.notificationQueued,true);
+ assert.equal(row.payload.conversation.filter(item=>item.id==='retry-1').length,1);
+});
+
+test('disabled notification consent is reported separately from queue failure', async () => {
+ const {db}=fixture();
+ const result=await appendSupportMessage({db,shop,requestId:'req1',sender:'admin',text:'답변',messageId:'consent-1',enqueue:async()=>({queued:false,reason:'CONSENT_DISABLED'})});
+ assert.equal(result.notificationQueued,false);assert.equal(result.notificationReason,'CONSENT_DISABLED');
+});
+
  test('unlinked guest inquiries cannot be falsely sent an in-app reply', async () => {
   const {db,row}=fixture(); row.customerId=null;
   await assert.rejects(appendSupportMessage({db,shop,requestId:'req1',sender:'admin',text:'답변',messageId:'message-3'}), {status:409,code:'CUSTOMER_NOT_LINKED'});
@@ -61,7 +78,7 @@ test('customer can attach bounded photos, with idempotency and owner isolation',
 });
 
 test('admin can send a WebP photo without text and customer can see it', async () => {
- const {db,row}=fixture(); const image='data:image/webp;base64,YWJj';
+ const {db}=fixture(); const image='data:image/webp;base64,YWJj';
  const result=await appendSupportMessage({db,shop,requestId:'req1',sender:'admin',text:'',messageId:'admin-photo',photos:[image]});
  assert.equal(result.success,true); assert.deepEqual(result.message.photos,[image]);
  const visible=await customerRequestHistory({db,shop,request:new Request('https://example.test'),verify:async()=>customer});
