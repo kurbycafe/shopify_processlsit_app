@@ -17,6 +17,7 @@ import { getShopAliases } from "./subscriptionService.server.js";
 import { generateCustomerInvoiceToken } from "../utils/customerInvoiceTokens.js";
 import { saveBusinessInquiry, saveReturnRequest, saveOrderChangeRequest, customerNotificationPreferences, saveSupportRequest, saveSubscriptionRequest, registerPushToken, customerPhotoReviews } from "./customerRequests.server.js";
 import { normalizeArrivalSelection, normalizeArrivalOverrides, isArrivalShown, isArrivalItemShown, arrivalItemKey, arrivalInWindow } from "../utils/arrivalCopy.js";
+import { berlinToday } from "../utils/berlinDate.js";
 
 async function readJsonPayload(request, maxBytes = 8192) {
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
@@ -235,7 +236,7 @@ export function createCustomerResolver({ db, verify, graphql, customerQuery, res
     // until Odoo marks them done; long-forgotten manual entries do not.
     const since = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
     const { selection, overrides } = await arrivalSettings(db, shop);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = berlinToday();
     if (page.after && !/^[a-zA-Z0-9_-]{1,100}$/.test(page.after)) throw new MobileApiError(400, "INVALID_CURSOR", "Invalid arrivals cursor.");
     const listed = [];
     let databaseCursor = null;

@@ -12,6 +12,7 @@ import { syncOdooArrivals } from "../services/arrivalsSync.server.js";
 import { suggestAvailableSkus, applySkusToOdooAndShopify } from "../services/skuSync.server.js";
 import { MissingSkuManagerCard } from "../components/MissingSkuManagerCard.jsx";
 import { normalizeArrivalCopy, normalizeArrivalSelection, normalizeArrivalOverrides, arrivalItemKey } from "../utils/arrivalCopy.js";
+import { berlinToday } from "../utils/berlinDate.js";
 
 // Keeps the admin menu on screen and offers a retry when this screen fails.
 export { RouteErrorBoundary as ErrorBoundary } from "../components/common/RouteErrorBoundary.jsx";
@@ -249,7 +250,7 @@ function ItemLine({ item, prefix, showSku }) {
 // The open Odoo receipts as a table, like the other admin lists. Clicking a
 // row opens the confirmation with every incoming product.
 function ArrivalTable({ arrivals, chosenRef, isNew, overrideOf, onChoose }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = berlinToday();
   const rows = arrivals.map((arrival, index) => {
     const override = overrideOf(arrival.ref);
     const date = override.date || arrival.odooDate;

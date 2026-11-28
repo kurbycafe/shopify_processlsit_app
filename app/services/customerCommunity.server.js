@@ -2,6 +2,7 @@ import { rewardClaim } from "./customerLoyalty.server.js";
 import { LOYALTY_POLICY } from "./joyLoyalty.server.js";
 import {createHash} from "node:crypto";
 import {MobileApiError} from "./mobileApi.server.js";
+import { berlinToday } from "../utils/berlinDate.js";
 const fail=(status,message)=>{throw new MobileApiError(status,"INVALID_INPUT",message);};
 const key=values=>createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const text=(value,max,required=false)=>{
@@ -93,7 +94,7 @@ export async function customerAttendance({db,shop,request,verify,input,loyalty})
   const records=await db.customerRequest.findMany({where:{shop,customerId,type:"ATTENDANCE"},orderBy:{createdAt:"desc"},take:400,select:{payload:true}});
   return {dates:records.map(row=>row.payload.date),rewardsAvailable:Boolean(loyalty?.configured()),policy:LOYALTY_POLICY};
  }
- const date=new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/Berlin",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+ const date=berlinToday();
  const requestKey=key([shop,"ATTENDANCE",customerId,date]);
  const record=await db.customerRequest.upsert({where:{requestKey},create:{shop,customerId,type:"ATTENDANCE",requestKey,payload:{date}},update:{},select:{id:true}});
  const reward=await rewardClaim({db,loyalty,shop,customerId,subject:`attendance:${date}`,points:LOYALTY_POLICY.attendance,reason:"ATTENDANCE",note:`출석 적립 (${date})`});
