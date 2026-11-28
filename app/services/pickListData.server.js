@@ -103,7 +103,7 @@ export function aggregateProcessingOrders(orders, bins) {
  }
 
  const priority = { STORE: 1, NEW_ONLY: 2, NO_BIN: 3 };
- const rawItems = [...map.values()].map(item => ({ ...item, orderNumbers: [...item.orderNumbers].sort() }));
+ const rawItems = [...map.values()].map(item => ({ ...item, orderNumbers: [...item.orderNumbers].sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true })) }));
  rawItems.sort((a,b) => ((priority[a.whInfo?.category] || 3) - (priority[b.whInfo?.category] || 3)) || compareRegalAscending(a,b));
 
  const storeItems = [];
