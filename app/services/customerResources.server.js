@@ -1,3 +1,4 @@
+import { CartSyncError, readCartSnapshot, writeCartSnapshot } from "./cartSync.server.js";
 import { customerSupportMessage } from "./customerConversation.server.js";
 import { customerCartReminder } from './cartReminders.server.js';
 import { customerPriceAlerts } from './priceAlerts.server.js';
@@ -137,6 +138,18 @@ export async function resolveArrivalSkus({ graphql, shop, codes }) {
 
 export function createCustomerResolver({ db, verify, graphql, customerQuery, restock, subscribe, loyalty, issueInvoice }) {
  return async function resolveCustomerResource({ request, resource, shop }) {
+  if (resource === "cart-sync") {
+    const customerId = await requireCustomer(verify, request, shop);
+    const context = { db, shop, customerId };
+    try {
+      if (request.method === "GET") return await readCartSnapshot(context);
+      const input = await readJsonPayload(request, 16000);
+      return await writeCartSnapshot({ ...context, revision: input?.revision, lines: input?.lines });
+    } catch (error) {
+      if (error instanceof CartSyncError) throw new MobileApiError(error.status, error.code, "Unable to synchronize the cart.");
+      throw error;
+    }
+  }
   if (resource === 'cart-reminder') return customerCartReminder({db,shop,request,verify,input:request.method==='GET'?undefined:await readJsonPayload(request,12000)});
   if (resource === 'price-alerts') return customerPriceAlerts({db,shop,request,verify,graphql,input:request.method === 'GET' ? undefined : await readJsonPayload(request,2048)});
   if (resource === 'referral') return customerReferral({db,shop,request,verify,input:request.method === 'GET' ? undefined : await readJsonPayload(request,2048)});
