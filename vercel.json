@@ -39,7 +39,7 @@
   ],
   "functions": {
     "api/invoice-pdf.js": {
-      "includeFiles": "{app/assets/fonts/**,node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm}"
+      "includeFiles": "{app/assets/fonts/**,public/dawayo-logo-red-full.png,node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm}"
     }
   }
 }
