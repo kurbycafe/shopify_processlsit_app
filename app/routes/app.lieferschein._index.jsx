@@ -6,6 +6,7 @@ import { authenticate, generatePrintToken } from "../shopify.server";
 import prisma from "../db.server";
 
 import { detectOrderCancellationStatus } from "../utils/cancellationDetector.js";
+import { annotateCombinedShipping, COMBINED_SHIPPING_TYPE } from "../utils/combinedShipping.js";
 import { checkIsB2B } from "../utils/invoice.js";
 import styles from "../styles/app.lieferschein.css?url";
 import { Page, Select, BlockStack, InlineStack, Card, Text, Box, TextField, Pagination, Button, Badge, Banner } from "@shopify/polaris";
@@ -368,12 +369,15 @@ export const loader = async ({ request }) => {
         isDraft: isDraftMode,
         draftStatus: node.status || null,
         name: node.name,
+        createdAtRaw: node.createdAt || null,
         createdAt: node.createdAt ? new Date(node.createdAt).toLocaleDateString("de-DE") : "-",
         createdTime: node.createdAt
           ? new Date(node.createdAt).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })
           : "-",
         email: node.email || "-",
         financialStatus: isDraftMode ? (node.status === "COMPLETED" ? "PAID" : "PENDING") : (node.displayFinancialStatus || "UNKNOWN"),
+        fulfillmentStatus: isDraftMode ? null : (node.displayFulfillmentStatus || null),
+        isCancelled: Boolean(node.cancelledAt),
         shippingMethod: shippingTitle,
         billingAddress: node.billingAddress || null,
         shippingAddress: node.shippingAddress || null,
@@ -392,23 +396,9 @@ export const loader = async ({ request }) => {
       };
     });
 
-    // 합포장(Combined Shipping) 감지 및 주문번호 수집
-    const emailOrders = {};
-    orders.forEach((o) => {
-      if (o.email && o.email !== "-") {
-        if (!emailOrders[o.email]) {
-          emailOrders[o.email] = [];
-        }
-        emailOrders[o.email].push(o.name);
-      }
-    });
-
-    const ordersWithCombinedInfo = orders.map((o) => ({
-      ...o,
-      hasCombinedShipping: o.email !== "-" && emailOrders[o.email]?.length > 1,
-      combinedCount: o.email !== "-" ? emailOrders[o.email]?.length : 0,
-      combinedOrderNames: o.email !== "-" ? emailOrders[o.email] : [],
-    }));
+    // 합출고(Combined Shipping) 감지: 미출고·미취소 동일 고객 주문 중 3일(72시간) 이내만 묶음
+    // 당일 주문은 "합출고", 72시간 이내 다른 날짜 주문은 "합출고 가능성 있음"으로 분류
+    const ordersWithCombinedInfo = annotateCombinedShipping(orders);
 
     const orderIds = ordersWithCombinedInfo.map((o) => o.id);
     const printedRecords = await prisma.inspectionRecord.findMany({
@@ -1016,8 +1006,24 @@ export default function AdditionalPage() {
                         )}
                         {order.isB2B && <Badge tone="info">B2B</Badge>}
                         {order.hasCombinedShipping && (
-                          <span title={`합포장 주문 목록: ${(order.combinedOrderNames || []).join(", ")}`}>
-                            <Badge tone="warning">합포장 ({order.combinedCount}건)</Badge>
+                          <span
+                            title={
+                              order.combinedShippingType === COMBINED_SHIPPING_TYPE.SAME_DAY
+                                ? `당일 합출고 주문 목록 (72시간 이내): ${(order.combinedOrderNames || []).join(", ")}`
+                                : `3일(72시간) 이내 동일 고객 주문 (다른 날짜): ${(order.combinedOrderNames || []).join(", ")}`
+                            }
+                          >
+                            <Badge
+                              tone={
+                                order.combinedShippingType === COMBINED_SHIPPING_TYPE.SAME_DAY
+                                  ? "warning"
+                                  : "attention"
+                              }
+                            >
+                              {order.combinedShippingType === COMBINED_SHIPPING_TYPE.SAME_DAY
+                                ? `합출고 (${order.combinedCount}건)`
+                                : `합출고 가능성 있음 (${order.combinedCount}건)`}
+                            </Badge>
                           </span>
                         )}
                         {order.isDryOnly ? (
