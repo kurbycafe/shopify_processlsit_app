@@ -19,7 +19,6 @@ import { generateCustomerInvoiceToken } from "../utils/customerInvoiceTokens.js"
 import { saveBusinessInquiry, saveReturnRequest, saveOrderChangeRequest, customerNotificationPreferences, saveSupportRequest, saveSubscriptionRequest, registerPushToken, customerPhotoReviews } from "./customerRequests.server.js";
 import { normalizeArrivalSelection, normalizeArrivalOverrides, isArrivalShown, isArrivalItemShown, arrivalItemKey, arrivalInWindow } from "../utils/arrivalCopy.js";
 import { berlinToday } from "../utils/berlinDate.js";
-import { CartSyncError, readCartSnapshot, writeCartSnapshot } from "./cartSync.server.js";
 
 async function readJsonPayload(request, maxBytes = 8192) {
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
