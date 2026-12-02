@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { adminListReviews, adminSetReviewHidden, adminDeleteReview, createReview, listPublicReviews } from "../app/services/productReviews.server.js";
 
+import { customerPhotoReviews } from "../app/services/customerRequests.server.js";
+
 const SHOP = "dawayo.myshopify.com";
 const PRODUCT = "gid://shopify/Product/1";
 
@@ -9,6 +11,7 @@ const PRODUCT = "gid://shopify/Product/1";
 function memoryDb() {
   const rows = [];
   const matches = (row, where = {}) => {
+    if (typeof where.shop === "string" && row.shop !== where.shop) return false;
     if (where.type && row.type !== where.type) return false;
     if (typeof where.id === "string" && row.id !== where.id) return false;
     if (where.id?.lt && !(row.id < where.id.lt)) return false;
@@ -37,7 +40,7 @@ function memoryDb() {
 
 test("app and web reviews share one list, each marked with its source", async () => {
   const db = memoryDb();
-  db.rows.push({ id: "r0", type: "PHOTO_REVIEW", status: "REQUESTED", createdAt: new Date(), payload: { productId: PRODUCT, comment: "older app review", rating: 4 } });
+  db.rows.push({ id: "r0", shop: SHOP, type: "PHOTO_REVIEW", status: "REQUESTED", createdAt: new Date(), payload: { productId: PRODUCT, comment: "older app review", rating: 4 } });
   await createReview({ db, shop: SHOP, customerId: "gid://shopify/Customer/1", source: "app", input: { productId: PRODUCT, comment: "앱에서 씀", rating: 5 } });
   await createReview({ db, shop: SHOP, customerId: "gid://shopify/Customer/2", source: "web", input: { productId: PRODUCT, comment: "Vom Webshop", rating: 4, userName: "Lena M." } });
   const reviews = await listPublicReviews({ db, shop: SHOP, productId: PRODUCT });
@@ -71,6 +74,32 @@ test("hidden reviews leave the app and the shop; admins can show or delete them"
   await adminDeleteReview({ db, shop: SHOP, id });
   assert.equal(db.rows.length, 0);
   await assert.rejects(adminDeleteReview({ db, shop: SHOP, id }), { status: 404 });
+});
+
+test("customer reviews paginate with a stable cursor and preserve older clients", async () => {
+  const db = memoryDb();
+  for (let n = 1; n <= 35; n++) {
+    db.rows.push({
+      id: `r${String(n).padStart(2, "0")}`, shop: SHOP, type: "PHOTO_REVIEW",
+      status: n === 34 ? "CLOSED" : "REQUESTED", createdAt: new Date(),
+      payload: { productId: n === 33 ? "gid://shopify/Product/2" : PRODUCT, comment: `Review ${n}` },
+    });
+  }
+  db.rows.push({ ...db.rows[34], id: "r99", shop: "other.myshopify.com" });
+  const fetchReviews = (params = "") => customerPhotoReviews({
+    db, shop: SHOP, request: new Request(`https://test.example/api/customer/v1/photo-reviews${params}`),
+  });
+  const legacy = await fetchReviews();
+  assert.equal(legacy.reviews.length, 30);
+  assert.equal(legacy.pagination, undefined);
+  const first = await fetchReviews(`?limit=2&productId=${encodeURIComponent(PRODUCT)}`);
+  assert.deepEqual(first.reviews.map(row => row.id), ["r35", "r32"]);
+  assert.deepEqual(first.pagination, { hasNextPage: true, nextCursor: "r32" });
+  const second = await fetchReviews(`?limit=2&cursor=r32&productId=${encodeURIComponent(PRODUCT)}`);
+  assert.deepEqual(second.reviews.map(row => row.id), ["r31", "r30"]);
+  assert.deepEqual((await fetchReviews("?limit=10&cursor=r02")).pagination, { hasNextPage: false, nextCursor: null });
+  await assert.rejects(fetchReviews("?limit=31"), { status: 400, code: "INVALID_LIMIT" });
+  await assert.rejects(fetchReviews("?limit=2&cursor=../bad"), { status: 400, code: "INVALID_CURSOR" });
 });
 
 test("admin reviews paginate and search beyond the newest 200 without losing matches", async () => {

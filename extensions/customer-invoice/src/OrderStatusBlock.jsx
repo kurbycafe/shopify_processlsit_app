@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 import "@shopify/ui-extensions/preact";
 import { render } from "preact";
 import { useEffect } from "preact/hooks";
@@ -11,18 +12,33 @@ export default async function renderOrderStatusBlock() {
 function OrderStatusBlock() {
   const t = shopify.i18n.translate;
   const order = shopify.order.value;
+  const authState = shopify.authenticationState?.value;
+  const isPreAuthenticated = authState === "pre_authenticated";
   const { state, load } = useInvoiceLink(order?.id);
 
   useEffect(() => {
-    if (order?.id) load();
-  }, [order?.id, load]);
+    if (order?.id && !isPreAuthenticated) load();
+  }, [order?.id, isPreAuthenticated, load]);
 
   if (!order || order.cancelledAt) return null;
+
+  const handleDownloadOrLogin = async () => {
+    if ((isPreAuthenticated || state.status === "loginRequired") && typeof shopify.requireLogin === "function") {
+      await shopify.requireLogin();
+      return;
+    }
+    await load(true);
+  };
 
   return (
     <s-section heading={t("heading")}>
       <s-stack direction="block" gap="base">
-        {state.status === "ready" && state.downloadUrl ? (
+        {isPreAuthenticated || state.status === "loginRequired" ? (
+          <s-button variant="secondary" onClick={handleDownloadOrLogin}>
+            {t("download")}
+          </s-button>
+        ) : null}
+        {!isPreAuthenticated && state.status === "ready" && state.downloadUrl ? (
           <>
             <s-stack direction="block" gap="small-100">
               <s-text type="strong">{t("invoiceNumber", { number: state.invoiceNumber })}</s-text>
@@ -33,14 +49,19 @@ function OrderStatusBlock() {
             </s-button>
           </>
         ) : null}
-        {state.status === "idle" || state.status === "loading" ? (
+        {!isPreAuthenticated && (state.status === "idle" || state.status === "loading") ? (
           <s-skeleton-paragraph content={t("loading")}></s-skeleton-paragraph>
         ) : null}
-        {state.status === "pending" ? <s-text color="subdued">{t("pending")}</s-text> : null}
-        {state.status === "error" || state.status === "notFound" ? (
+        {!isPreAuthenticated && state.status === "pending" ? (
+          <s-stack direction="block" gap="small-200">
+            <s-text color="subdued">{t("pending")}</s-text>
+            <s-button variant="secondary" onClick={handleDownloadOrLogin}>{t("download")}</s-button>
+          </s-stack>
+        ) : null}
+        {!isPreAuthenticated && (state.status === "error" || state.status === "notFound") ? (
           <s-stack direction="inline" gap="small-200" alignItems="center">
             <s-text color="subdued">{t("error")}</s-text>
-            <s-button variant="secondary" onClick={load}>
+            <s-button variant="secondary" onClick={handleDownloadOrLogin}>
               {t("retry")}
             </s-button>
           </s-stack>

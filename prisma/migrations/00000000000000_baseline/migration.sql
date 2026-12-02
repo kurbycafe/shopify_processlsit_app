@@ -497,6 +497,31 @@ ALTER TABLE "StorefrontNotice" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP(3)
 
 CREATE UNIQUE INDEX IF NOT EXISTS "StorefrontNotice_shop_key" ON "StorefrontNotice"("shop");
 
+CREATE TABLE IF NOT EXISTS "DashboardAnnouncement" (
+  "id" TEXT NOT NULL,
+  "shop" TEXT NOT NULL,
+  "title" TEXT NOT NULL,
+  "date" TEXT NOT NULL,
+  "message" TEXT NOT NULL,
+  "revision" INTEGER NOT NULL DEFAULT 1,
+  "updatedAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "DashboardAnnouncement_pkey" PRIMARY KEY ("id")
+);
+
+ALTER TABLE "DashboardAnnouncement" ADD COLUMN IF NOT EXISTS "shop" TEXT;
+
+ALTER TABLE "DashboardAnnouncement" ADD COLUMN IF NOT EXISTS "title" TEXT;
+
+ALTER TABLE "DashboardAnnouncement" ADD COLUMN IF NOT EXISTS "date" TEXT;
+
+ALTER TABLE "DashboardAnnouncement" ADD COLUMN IF NOT EXISTS "message" TEXT;
+
+ALTER TABLE "DashboardAnnouncement" ADD COLUMN IF NOT EXISTS "revision" INTEGER NOT NULL DEFAULT 1;
+
+ALTER TABLE "DashboardAnnouncement" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+
+CREATE UNIQUE INDEX IF NOT EXISTS "DashboardAnnouncement_shop_key" ON "DashboardAnnouncement"("shop");
+
 CREATE TABLE IF NOT EXISTS "CustomerRequest" (
   "id" TEXT NOT NULL,
   "shop" TEXT NOT NULL,

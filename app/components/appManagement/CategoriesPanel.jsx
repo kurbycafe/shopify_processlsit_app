@@ -264,8 +264,8 @@ export function CategoriesPanel({
                   2차 분류 (앱 상단 칩)
                 </Text>
                 <Text variant="bodySm" tone="subdued" as="p">
-                  Shopify 컬렉션 핸들과 이름을 넣으면 이 카테고리 안에 하위
-                  분류로 나옵니다. 2개 이상일 때만 칩이 보입니다.
+                  홈페이지 1차 메뉴의 컬렉션 핸들을 카테고리 식별키로 입력한 뒤,
+                  앱에서만 사용할 2차 분류를 추가하세요. 이름·순서·표시 여부를 관리할 수 있습니다.
                 </Text>
                 {(catForm.subcategories || []).map((sub, i) => {
                   const update = (patch) =>
@@ -323,6 +323,7 @@ export function CategoriesPanel({
                         autoComplete="off"
                       />
                       <InlineStack gap="100" wrap={false}>
+                        <Checkbox label="표시" checked={sub.isActive !== false} onChange={(v) => update({ isActive: v })} />
                         <Button
                           size="slim"
                           onClick={() => move(-1)}

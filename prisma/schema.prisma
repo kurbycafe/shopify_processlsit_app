@@ -218,6 +218,16 @@ model StorefrontNotice {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
+model DashboardAnnouncement {
+  id        String   @id @default(cuid())
+  shop      String   @unique
+  title     String
+  date      String
+  message   String
+  revision  Int      @default(1)
+  updatedAt DateTime @updatedAt
+}
+
 model CustomerRequest {
   id         String   @id @default(cuid())
   shop       String

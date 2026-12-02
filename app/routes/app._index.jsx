@@ -19,6 +19,9 @@ import { RecentActivityCard, inspectionStatusBadge } from "../components/dashboa
 import { ContainerScheduleCard } from "../components/dashboard/ContainerScheduleCard";
 import { ProductivityChartCard } from "../components/dashboard/ProductivityChartCard";
 import { DashboardSystemUpdateCard } from "../components/dashboard/DashboardSystemUpdateCard";
+import { DashboardAnnouncement } from "../components/dashboard/DashboardAnnouncement.jsx";
+import { DEFAULT_DASHBOARD_ANNOUNCEMENT } from "../constants/dashboardAnnouncement.js";
+import { readDashboardAnnouncement, saveDashboardAnnouncement } from "../services/dashboardAnnouncement.server.js";
 import { AppFeatureRequestCard } from "../components/common/AppFeatureRequestCard.jsx";
 import calendarStyles from "../styles/container-calendar.css?url";
 
@@ -36,13 +39,31 @@ export const loader = async ({ request }) => {
   const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
 
-  return getDashboardData({ admin, shop, db: prisma, getUpcomingContainers, getTodayRange, getThisWeekRange, getPastDaysRange, getCalendarMonths });
+  const [dashboard, dashboardAnnouncement] = await Promise.all([
+    getDashboardData({ admin, shop, db: prisma, getUpcomingContainers, getTodayRange, getThisWeekRange, getPastDaysRange, getCalendarMonths }),
+    readDashboardAnnouncement(prisma, shop).catch(() => {
+      console.warn("[dashboard] announcement could not be loaded");
+      return DEFAULT_DASHBOARD_ANNOUNCEMENT;
+    }),
+  ]);
+
+  return { ...dashboard, dashboardAnnouncement };
 };
 
 export const action = async ({ request }) => {
   const { session, admin } = await authenticate.admin(request);
   const formData = await request.formData();
   const intent = formData.get("intent");
+
+  if (intent === "save_dashboard_announcement") {
+    try {
+      await ensureDatabaseSchema();
+      return await saveDashboardAnnouncement(prisma, session.shop, formData);
+    } catch {
+      console.error("[dashboard] announcement could not be saved");
+      return { ok: false, error: "공지를 저장하지 못했습니다. 다시 시도해 주세요." };
+    }
+  }
 
   if (intent === "create_app_feature_request") {
     await ensureDatabaseSchema();
@@ -85,6 +106,7 @@ export default function Dashboard() {
     upcomingContainers,
     calendarMonths,
     chartData,
+    dashboardAnnouncement,
   } = useLoaderData();
 
   const navigate = useNavigate();
@@ -106,11 +128,7 @@ export default function Dashboard() {
   return (
     <Page title="물류 운영 대시보드">
       <BlockStack gap="500">
-          <Banner tone="critical" title="다와요 모바일 앱 업데이트 안내 (최근 업데이트: 2026-11-25 01:57)">
-            <Text as="p" tone="critical" fontWeight="semibold">
-              2026-11-25 01:57 기준으로 다와요 모바일 앱 최신 버전이 업데이트되었습니다. 다와요 모바일앱은 계속 업데이트되고 있으니, 제공 되었던 링크를 통해 들어가서 항상 체크하고 최신 버전으로 업데이트해 주세요.
-            </Text>
-          </Banner>
+          <DashboardAnnouncement notice={dashboardAnnouncement} />
 
           {/* 1. 최상단: 핵심 운영 메트릭 카드 */}
           <DashboardMetricCards

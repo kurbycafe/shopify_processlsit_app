@@ -117,6 +117,32 @@ test("createCustomerInvoiceLink: returns pending when invoice not yet issued", a
   assert.deepEqual(result, { status: "pending" });
 });
 
+test("an explicit web download issues the invoice only for the verified owner", async () => {
+  const options = {
+    orderId: "gid://shopify/Order/123",
+    appUrl: "https://process-list-beryl.vercel.app",
+    db: { inspectionRecord: { findFirst: async () => null } },
+    getAdmin: async () => ({
+      graphql: async () => ({
+        json: async () => ({ data: { order: { customer: { id: "gid://shopify/Customer/456" } } } }),
+      }),
+    }),
+  };
+  let calls = 0;
+  const issueInvoice = async ({ orderGid }) => {
+    calls++;
+    assert.equal(orderGid, options.orderId);
+    return { invoiceNumber: "RE-2026-0042", issuedAt: new Date("2026-11-30") };
+  };
+  const sessionToken = { dest: 'https://' + SHOP, sub: "gid://shopify/Customer/456" };
+  assert.deepEqual(await createCustomerInvoiceLink({ ...options, sessionToken }), { status: "pending" });
+  assert.equal((await createCustomerInvoiceLink({ ...options, sessionToken, issueInvoice })).status, "ready");
+  await assert.rejects(createCustomerInvoiceLink({
+    ...options, sessionToken: { ...sessionToken, sub: "gid://shopify/Customer/999" }, issueInvoice,
+  }), error => error.status === 404);
+  assert.equal(calls, 1);
+});
+
 test("createCustomerInvoiceLink: returns signed downloadUrl when invoice is issued", async () => {
   const issuedDate = new Date("2026-10-15T10:00:00Z");
   const admin = {
@@ -179,4 +205,109 @@ test("buildCustomerInvoiceView: strips staff-only hold/return flags and notes", 
   assert.equal(view.order.hasReturnRequest, undefined);
   assert.equal(view.order.note, undefined);
   assert.equal(view.order.items.length, 1);
+});
+
+test("customer-invoice extension bundles with preact/jsx-runtime (not react) and mounts s-button into DOM", async () => {
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const esbuild = await import("esbuild");
+
+  const extDir = path.resolve("extensions/customer-invoice");
+  const entries = [
+    path.join(extDir, "src/MenuItem.jsx"),
+    path.join(extDir, "src/InvoiceAction.jsx"),
+    path.join(extDir, "src/OrderStatusBlock.jsx"),
+  ];
+
+  for (const entry of entries) {
+    const built = await esbuild.build({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      format: "cjs",
+      absWorkingDir: extDir,
+      external: ["@shopify/ui-extensions/preact"],
+    });
+    const code = built.outputFiles[0].text;
+    assert.equal(
+      code.includes('Symbol.for("react.element")'),
+      false,
+      `${path.basename(entry)} must not bundle React jsx-runtime (Preact render silently drops React elements)`,
+    );
+  }
+
+  // Execute bundled MenuItem and verify Preact actually mounts <s-button> into document.body
+  const menuBuilt = await esbuild.build({
+    entryPoints: [path.join(extDir, "src/MenuItem.jsx")],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    absWorkingDir: extDir,
+    external: ["@shopify/ui-extensions/preact"],
+  });
+
+  function makeNode(tag, text = null) {
+    return {
+      nodeType: text !== null ? 3 : 1,
+      localName: tag,
+      data: text,
+      style: {},
+      attributes: [],
+      childNodes: [],
+      parentNode: null,
+      get firstChild() {
+        return this.childNodes[0] || null;
+      },
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx >= 0 ? this.parentNode.childNodes[idx + 1] || null : null;
+      },
+      setAttribute(k, v) {
+        const existing = this.attributes.find((a) => a.name === k);
+        if (existing) existing.value = String(v);
+        else this.attributes.push({ name: k, value: String(v) });
+      },
+      removeAttribute(k) {
+        this.attributes = this.attributes.filter((a) => a.name !== k);
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      insertBefore(node, ref) {
+        node.parentNode = this;
+        const idx = ref ? this.childNodes.indexOf(ref) : -1;
+        if (idx >= 0) this.childNodes.splice(idx, 0, node);
+        else this.childNodes.push(node);
+        return node;
+      },
+      removeChild(node) {
+        this.childNodes = this.childNodes.filter((n) => n !== node);
+        node.parentNode = null;
+      },
+    };
+  }
+
+  const body = makeNode("body");
+  const mod = { exports: {} };
+  const ctx = vm.createContext({
+    module: mod,
+    exports: mod.exports,
+    require: (id) => (id === "@shopify/ui-extensions/preact" ? {} : {}),
+    shopify: { i18n: { translate: (k) => (k === "menuItem" ? "Rechnung" : k) } },
+    document: {
+      body,
+      createElementNS: (_ns, tag) => makeNode(tag),
+      createTextNode: (txt) => makeNode(null, String(txt)),
+    },
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+  });
+
+  vm.runInContext(menuBuilt.outputFiles[0].text, ctx);
+  await mod.exports.default();
+
+  assert.equal(body.childNodes.length, 1, "MenuItem must mount one <s-button> node");
+  assert.equal(body.childNodes[0].localName, "s-button");
+  assert.equal(body.childNodes[0].childNodes[0].data, "Rechnung");
 });

@@ -26,10 +26,7 @@ export function presentInspection(record, order) {
 }
 
 // Dependencies are explicit so authorization ordering is covered by tests without real customer data.
-export async function getCustomerInspection({ request, shop, verify, graphql, db, customerQuery }) {
-  const search = new URL(request.url).searchParams;
-  const orderId = readId(search.get("orderId"), "Order");
-  const page = readPage(search);
+export async function getCustomerOwnedOrder({ request, shop, verify, graphql, customerQuery, orderId }) {
   let customerId, order;
   if (customerQuery) {
     // Customer Account orders are already scoped to the signed-in buyer, including
@@ -49,10 +46,18 @@ export async function getCustomerInspection({ request, shop, verify, graphql, db
     if (payload.errors?.length || !payload.data) throw new MobileApiError(502, "SHOPIFY_UNAVAILABLE", "Unable to verify order ownership.");
     order = payload.data.order;
   }
-  if (!order || order.id !== orderId || order.customer?.id !== customerId) {
+  if (!customerId || !order || order.id !== orderId || order.customer?.id !== customerId) {
     // Missing and other customers' orders have identical responses, before touching inspection data.
     throw new MobileApiError(404, "ORDER_NOT_FOUND", "Order not found.");
   }
+  return { order, customerId };
+}
+
+export async function getCustomerInspection({ request, shop, verify, graphql, db, customerQuery }) {
+  const search = new URL(request.url).searchParams;
+  const orderId = readId(search.get("orderId"), "Order");
+  const page = readPage(search);
+  const { order } = await getCustomerOwnedOrder({ request, shop, verify, graphql, customerQuery, orderId });
   const record = await db.inspectionRecord.findFirst({
     where: { shop, orderId: { in: [orderId, orderId.split("/").pop()] } },
     orderBy: { updatedAt: "desc" },

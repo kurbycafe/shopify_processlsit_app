@@ -40,8 +40,7 @@ export async function assertOrderOwnership(admin, orderGid, customerGid) {
 }
 
 /**
- * Reads only the issued, immutable invoice. Customers never trigger invoice issuance
- * (that would consume a GoBD sequence number); it happens on fulfillment or by staff.
+ * Reads the issued, immutable invoice before any explicit request to issue one.
  */
 export async function findIssuedInvoice({ shop, orderGid }, db = prisma) {
   if (db === prisma) {
@@ -66,6 +65,7 @@ export async function createCustomerInvoiceLink({
   appUrl = process.env.SHOPIFY_APP_URL,
   getAdmin,
   db = prisma,
+  issueInvoice,
   now = Date.now(),
 }) {
   const shop = normalizeShopDomain(sessionToken?.dest);
@@ -82,7 +82,8 @@ export async function createCustomerInvoiceLink({
   const admin = await getAdmin(shop);
   await assertOrderOwnership(admin, orderGid, customerGid);
 
-  const invoice = await findIssuedInvoice({ shop, orderGid }, db);
+  const storedInvoice = await findIssuedInvoice({ shop, orderGid }, db);
+  const invoice = storedInvoice || await issueInvoice?.({ shop, orderGid, adminClient: admin }, db);
   if (!invoice) return { status: "pending" };
 
   let base;

@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 import "@shopify/ui-extensions/preact";
 import { render } from "preact";
 import { useEffect } from "preact/hooks";
@@ -13,7 +14,7 @@ function InvoiceAction() {
   const { state, load } = useInvoiceLink(shopify.orderId);
 
   useEffect(() => {
-    load();
+    load(true);
   }, [load]);
 
   return (
@@ -26,7 +27,7 @@ function InvoiceAction() {
       <s-button slot="secondary-action" onClick={() => shopify.close()}>
         {t("close")}
       </s-button>
-      <InvoiceStatus state={state} onRetry={load} />
+      <InvoiceStatus state={state} onRetry={() => load(true)} />
     </s-customer-account-action>
   );
 }

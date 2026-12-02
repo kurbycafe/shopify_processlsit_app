@@ -19,7 +19,7 @@ export function useInvoiceLink(orderId) {
     issuedAt: "",
   });
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (issue = false) => {
     if (!orderId || !ORDER_GID.test(orderId)) {
       setState((prev) => ({ ...prev, status: "error" }));
       return;
@@ -30,14 +30,20 @@ export function useInvoiceLink(orderId) {
       const response = await fetch(`${APP_URL}/api/customer-invoice`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ orderId }),
+        body: JSON.stringify({ orderId, issue: issue === true }),
       });
       let payload = null;
       try {
         payload = await response.json();
       } catch {}
       if (!response.ok || !payload?.data) {
-        setState((prev) => ({ ...prev, status: response.status === 404 ? "notFound" : "error" }));
+        const nextStatus =
+          response.status === 401
+            ? "loginRequired"
+            : response.status === 404
+              ? "notFound"
+              : "error";
+        setState((prev) => ({ ...prev, status: nextStatus }));
         return;
       }
       setState(

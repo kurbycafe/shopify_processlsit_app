@@ -268,6 +268,7 @@ export function normalizeCategoryRules(raw) {
         nameKo: String(sub?.nameKo || "").trim().slice(0, 60),
         nameDe: String(sub?.nameDe || "").trim().slice(0, 60),
         nameEn: String(sub?.nameEn || "").trim().slice(0, 60),
+        ...(sub?.isActive === false ? { isActive: false } : {}),
       }))
       .filter((sub) => COLLECTION_HANDLE.test(sub.handle) && sub.nameKo && !seen.has(sub.handle) && seen.add(sub.handle))
       .slice(0, 30);
@@ -817,6 +818,7 @@ export async function getStorefrontConfig(
         subcategories: (extended.categoryRules?.[String(c.categoryKey || "").toLowerCase()]?.subcategories || []).map((sub) => ({
           handle: sub.handle,
           name: withLangFallback(sub.nameKo, sub.nameDe, sub.nameEn),
+          isActive: sub.isActive !== false,
         })),
         assignedProducts: Array.isArray(assigned) ? assigned : [],
       };

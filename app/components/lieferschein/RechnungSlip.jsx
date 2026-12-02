@@ -7,6 +7,7 @@ import {
   computeInvoiceTotals,
   formatInvoiceDate,
   getOutstandingAmount,
+  invoiceDeliveryNote,
   translateFinancialStatus,
   translatePaymentGateway,
 } from "../../utils/invoice.js";
@@ -353,7 +354,7 @@ export default function RechnungSlip({ view, showImages, showBarcodes, showSkus 
       {taxExemptionNote && <div style={taxNoteStyle}>Hinweis: {taxExemptionNote}</div>}
 
       <div style={{ marginTop: "12px", fontSize: "10px", color: "#555", fontStyle: "italic", textAlign: "left" }}>
-        Das Leistungsdatum entspricht, wenn nicht anders angegeben, dem Rechnungsdatum.
+        {invoiceDeliveryNote(order)}
       </div>
 
       <PaymentInstructionsBlock order={order} />

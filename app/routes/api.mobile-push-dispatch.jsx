@@ -14,9 +14,9 @@ export const loader = async ({ request }) => {
   if (!authorizePushWorker(request)) return Response.json({ success: false }, { status: 401, headers });
   try {
     const shop = customerShop();
-    await expandPushCampaigns({ db, shop });
     try { const { admin } = await unauthenticated.admin(shop); await drainInspectionOutbox({ db, shop, admin, limit: 50 }); } catch { console.warn("[Inspection push] Retry pending"); }
     const result = await dispatchMobileNotifications({ db, shop, limit: 50 });
+    try { await expandPushCampaigns({ db, shop }); } catch { console.warn("[Push campaigns] Expansion temporarily unavailable"); }
     try { await checkCartReminders({db,shop,limit:50}); } catch { console.warn('[Cart reminders] Monitoring temporarily unavailable'); }
     try { const {admin}=await unauthenticated.admin(shop); await checkPriceAlerts({db,shop,limit:20,graphql:(_shop,query,variables)=>executeGraphQLWithRetry(admin,query,variables)}); } catch { console.warn('[Price alerts] Monitoring temporarily unavailable'); }
     return Response.json(result, { status: result.configured ? 200 : 503, headers });

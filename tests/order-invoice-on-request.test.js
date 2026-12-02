@@ -29,5 +29,24 @@ test("an issued Rechnung is never issued again, and a failed issue still answers
   const failing = createCustomerResolver({ db: db(null), verify, customerQuery, issueInvoice });
   const result = await failing({ request, resource: "order-invoice", shop });
   assert.equal(result.pdfUrl, null);
+  assert.equal(result.invoiceStatus, "unavailable");
   assert.equal(issued, 1);
+});
+
+test("invoice status shows pending or ready without creating a Rechnung", async () => {
+  const issueInvoice = async () => assert.fail("Opening order details must not issue an invoice");
+  const pending = createCustomerResolver({ db: db(null), verify, customerQuery, issueInvoice });
+  const ready = createCustomerResolver({ db: db({ orderId, invoiceNumber: "RE-1" }), verify, customerQuery, issueInvoice });
+  const args = { request, resource: "order-invoice-status", shop };
+  assert.deepEqual(await pending(args), { orderId, invoiceStatus: "pending" });
+  assert.deepEqual(await ready(args), { orderId, invoiceStatus: "ready" });
+});
+
+test("invoice status verifies ownership before reading the invoice record", async () => {
+  const unknownOrder = async () => ({ id: "gid://shopify/Customer/5", orders: { nodes: [] } });
+  const resolver = createCustomerResolver({
+    db: { inspectionRecord: { findFirst: async () => assert.fail("Unowned order must not query invoice records") } },
+    verify, customerQuery: unknownOrder,
+  });
+  await assert.rejects(resolver({ request, resource: "order-invoice-status", shop }), error => error.status === 404);
 });

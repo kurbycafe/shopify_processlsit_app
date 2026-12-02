@@ -10,7 +10,7 @@ import { customerProductTemperatures } from "./customerProductTemperatures.serve
 import { customerLoyalty } from "./customerLoyalty.server.js";
 import {customerCommunity,customerComments,customerReaction,customerRequestHistory,customerAttendance,customerDeleteRequest,requireCustomer} from "./customerCommunity.server.js";
 import {getStorefrontConfig} from "./mobileStorefront.server.js";
-import { getCustomerInspection } from "./customerInspection.server.js";
+import { getCustomerInspection, getCustomerOwnedOrder } from "./customerInspection.server.js";
 import { MobileApiError, readId, readPage } from "./mobileApi.server.js";
 import { getCustomerOrders, getCustomerOrderItems } from "./customerOrders.server.js";
 import { getShopAliases } from "./subscriptionService.server.js";
@@ -18,6 +18,7 @@ import { generateCustomerInvoiceToken } from "../utils/customerInvoiceTokens.js"
 import { saveBusinessInquiry, saveReturnRequest, saveOrderChangeRequest, customerNotificationPreferences, saveSupportRequest, saveSubscriptionRequest, registerPushToken, customerPhotoReviews } from "./customerRequests.server.js";
 import { normalizeArrivalSelection, normalizeArrivalOverrides, isArrivalShown, isArrivalItemShown, arrivalItemKey, arrivalInWindow } from "../utils/arrivalCopy.js";
 import { berlinToday } from "../utils/berlinDate.js";
+import { CartSyncError, readCartSnapshot, writeCartSnapshot } from "./cartSync.server.js";
 
 async function readJsonPayload(request, maxBytes = 8192) {
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
@@ -138,6 +139,18 @@ export async function resolveArrivalSkus({ graphql, shop, codes }) {
 
 export function createCustomerResolver({ db, verify, graphql, customerQuery, restock, subscribe, loyalty, issueInvoice }) {
  return async function resolveCustomerResource({ request, resource, shop }) {
+  if (resource === "cart-sync") {
+    const customerId = await requireCustomer(verify, request, shop);
+    const context = { db, shop, customerId };
+    try {
+      if (request.method === "GET") return await readCartSnapshot(context);
+      const input = await readJsonPayload(request, 16000);
+      return await writeCartSnapshot({ ...context, revision: input?.revision, lines: input?.lines });
+    } catch (error) {
+      if (error instanceof CartSyncError) throw new MobileApiError(error.status, error.code, "Unable to synchronize the cart.");
+      throw error;
+    }
+  }
   if (resource === 'cart-reminder') return customerCartReminder({db,shop,request,verify,input:request.method==='GET'?undefined:await readJsonPayload(request,12000)});
   if (resource === 'price-alerts') return customerPriceAlerts({db,shop,request,verify,graphql,input:request.method === 'GET' ? undefined : await readJsonPayload(request,2048)});
   if (resource === 'referral') return customerReferral({db,shop,request,verify,input:request.method === 'GET' ? undefined : await readJsonPayload(request,2048)});
@@ -175,10 +188,9 @@ export function createCustomerResolver({ db, verify, graphql, customerQuery, res
   if (resource === "order-items") return getCustomerOrderItems({ request, shop, customerQuery });
   if (resource === "orders") return getCustomerOrders({ request, shop, customerQuery, db });
   if (resource === "order-inspection") return getCustomerInspection({ request, shop, verify, graphql, db, customerQuery });
-  if (resource === "order-invoice") {
+  if (resource === "order-invoice" || resource === "order-invoice-status") {
     const orderId = readId(new URL(request.url).searchParams.get("orderId"), "Order");
-    // Verify ownership via customerQuery or verify+graphql
-    await getCustomerInspection({ request, shop, verify, graphql, db, customerQuery });
+    const { customerId } = await getCustomerOwnedOrder({ request, shop, verify, graphql, customerQuery, orderId });
     const numericOrderId = orderId.split("/").pop();
     let record = await db.inspectionRecord?.findFirst?.({
       where: {
@@ -191,25 +203,25 @@ export function createCustomerResolver({ db, verify, graphql, customerQuery, res
         status: true,
         invoiceNumber: true,
         invoiceIssuedAt: true,
-        invoiceSnapshot: true,
-        customVat: true,
       },
     });
-    // A shipped order whose Rechnung was never issued (older orders, or a missed
-    // fulfillment webhook) gets it now, by the same rule as the webhook, so the
-    // customer always receives process-list's own Rechnung.
+    if (resource === "order-invoice-status") {
+      return { orderId, invoiceStatus: record?.invoiceNumber ? "ready" : "pending" };
+    }
+    let status = "pending";
+    // Issue the official Rechnung on request if the order is eligible and has no invoice yet.
     if (!record?.invoiceNumber && issueInvoice) {
       try {
         const issued = await issueInvoice({ shop, orderGid: orderId });
-        if (issued?.invoiceNumber) record = { ...record, invoiceNumber: issued.invoiceNumber, invoiceIssuedAt: issued.issuedAt, invoiceSnapshot: issued.snapshot };
+        if (issued?.invoiceNumber) record = { ...record, invoiceNumber: issued.invoiceNumber, invoiceIssuedAt: issued.issuedAt };
       } catch {
+        status = "unavailable";
         console.warn("[Customer invoice] Issuing on request failed");
       }
     }
     let downloadUrl = null, pdfUrl = null;
     if (record?.invoiceNumber) {
       try {
-        const customerId = await verify(request, shop, { customerQuery });
         const numericCustId = customerId.split("/").pop();
         const token = generateCustomerInvoiceToken({ orderId: numericOrderId, shop, customerId: numericCustId });
         // The app's own address, never one taken from request headers.
@@ -221,10 +233,9 @@ export function createCustomerResolver({ db, verify, graphql, customerQuery, res
     return {
       orderId,
       orderName: record?.orderName || null,
+      invoiceStatus: downloadUrl ? "ready" : record?.invoiceNumber ? "unavailable" : status,
       invoiceNumber: record?.invoiceNumber || null,
       invoiceIssuedAt: record?.invoiceIssuedAt || null,
-      invoiceSnapshot: record?.invoiceSnapshot || null,
-      customVat: record?.customVat ?? null,
       downloadUrl,
       pdfUrl,
     };

@@ -1,3 +1,4 @@
+import { issueCustomerOrderInvoice } from "../services/invoiceService.server.js";
 import { authenticate, unauthenticated } from "../shopify.server";
 import { CustomerInvoiceError, createCustomerInvoiceLink } from "../services/customerInvoice.server.js";
 
@@ -27,6 +28,7 @@ async function handle({ request }) {
     const data = await createCustomerInvoiceLink({
       sessionToken,
       orderId: body?.orderId,
+      issueInvoice: body?.issue === true ? issueCustomerOrderInvoice : undefined,
       getAdmin: async (shop) => (await unauthenticated.admin(shop)).admin,
     });
     return cors(Response.json({ data }, { headers: NO_STORE }));

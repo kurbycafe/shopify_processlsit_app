@@ -526,3 +526,22 @@ test('stale inspection jobs do not send after the inspection event changes', asy
   let count=0; await dispatch(db,async()=>{count++;return 'provider';},{notificationId:message.notificationId});
   assert.equal(count,0); assert.equal(rows.find(r=>r.type==='PUSH_DELIVERY').status,'SKIPPED');
 });
+
+test("an over-limit notification does not block waiting push jobs", async () => {
+  const shop = "fixture.myshopify.com";
+  const issue = { id: "problem", shop, customerId: "gid://shopify/Customer/1", payload: { category: "ORDER", expanded: false } };
+  const updates = [];
+  let attemptedPending = 0;
+  const db = { customerRequest: {
+    findMany: async ({ where }) => {
+      if (where.type === "MOBILE_NOTIFICATION") return [issue];
+      if (where.type === "PUSH_DEVICE") return Array.from({ length: 101 }, (_, id) => ({ id }));
+      if (where.type === "PUSH_DELIVERY") attemptedPending++;
+      return [];
+    },
+    updateMany: async payload => { updates.push(payload); return { count: 1 }; },
+  } };
+  await dispatchMobileNotifications({ db, shop, configured: true, send: async () => assert.fail("No real push") });
+  assert.ok(attemptedPending > 0);
+  assert.equal(updates.find(update => update.where.id === issue.id).data.payload.expansionError, "DEVICE_LIMIT");
+});

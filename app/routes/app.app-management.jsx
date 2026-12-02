@@ -584,7 +584,7 @@ export default function AppManagementPage() {
       badgeTag: c.badgeTag || "",
       assignedProducts: Array.isArray(c.assignedProducts) ? [...c.assignedProducts] : [],
       productTypes: Array.isArray(c.productTypes) ? [...c.productTypes] : [],
-      subcategories: (Array.isArray(c.subcategories) ? c.subcategories : []).map((sub) => ({ handle: sub.handle, nameKo: sub.name?.ko || "", nameDe: sub.name?.de || "", nameEn: sub.name?.en || "" })),
+      subcategories: (Array.isArray(c.subcategories) ? c.subcategories : []).map((sub) => ({ handle: sub.handle, nameKo: sub.name?.ko || "", nameDe: sub.name?.de || "", nameEn: sub.name?.en || "", isActive: sub.isActive !== false })),
     });
     setCatProductSearchQuery("");
     setCategorySubTab("categories");

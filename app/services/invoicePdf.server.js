@@ -10,6 +10,7 @@ import {
   computeInvoiceTotals,
   formatInvoiceDate,
   getOutstandingAmount,
+  invoiceDeliveryNote,
   translateFinancialStatus,
   translatePaymentGateway,
 } from "../utils/invoice.js";
@@ -184,7 +185,7 @@ export async function renderInvoicePdf(view, { fonts = loadFonts } = {}) {
   // Notes and payment details.
   const notes = [];
   if (taxExemptionNote) notes.push(`Hinweis: ${taxExemptionNote}`);
-  notes.push("Das Leistungsdatum entspricht, wenn nicht anders angegeben, dem Rechnungsdatum.");
+  notes.push(invoiceDeliveryNote(order));
   const outstanding = getOutstandingAmount(order);
   notes.push(outstanding > 0
     ? `Bitte überweisen Sie ${money(outstanding, currency)} unter Angabe des Verwendungszwecks „${buildPaymentReference(order.name)}“.`

@@ -4,8 +4,8 @@ import { queueSupportReplyPush } from "./mobileNotificationEvents.server.js";
 import { reviewReward } from "./customerLoyalty.server.js";
 import {customerReaction,requireCustomer,reviewImage} from "./customerCommunity.server.js";
 import { createHash } from "node:crypto";
-import { MobileApiError } from "./mobileApi.server.js";
-import { listPublicReviews, createReview } from "./productReviews.server.js";
+import { MobileApiError, readPage } from "./mobileApi.server.js";
+import { listPublicReviews, listPublicReviewPage, createReview } from "./productReviews.server.js";
 import { ensureCustomerB2bCoupon } from "./b2bCoupon.server.js";
 import { notifyAdminOfCustomerRequest } from "./adminOperationAlerts.server.js";
 import { attachOrderInspections } from "./customerRequestInspections.server.js";
@@ -360,7 +360,12 @@ export async function registerPushToken({ db, shop, request, verify, input }) {
 
 export async function customerPhotoReviews({ db, shop, request, verify, input, loyalty, customerQuery }) {
   if (input === undefined) {
-    const productId = new URL(request.url).searchParams.get("productId");
+    const params = new URL(request.url).searchParams;
+    const productId = params.get("productId");
+    if (params.has("limit") || params.has("cursor")) {
+      const { first: limit, after: cursor } = readPage(params);
+      return listPublicReviewPage({ db, shop, productId, limit, cursor });
+    }
     return { reviews: await listPublicReviews({ db, shop, productId }) };
   }
   if (input.action === "like")return customerReaction({db,shop,request,verify,input:{targetType:"PHOTO_REVIEW",targetId:input.reviewId,active:input.unlike!==true}});

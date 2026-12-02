@@ -39,17 +39,47 @@ export function publicReview(record, likes = 0) {
   };
 }
 
-export async function listPublicReviews({ db, shop, productId, limit = 30 }) {
+const PUBLIC_REVIEW_MAX_PAGE = 30;
+
+async function findPublicReviews({ db, shop, productId, limit, cursor }) {
   if (!db.customerRequest?.findMany) throw new MobileApiError(503, "NOT_CONFIGURED", "Photo reviews are unavailable.");
   if (productId && !PRODUCT_ID.test(productId)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid product ID.");
-  const records = await db.customerRequest.findMany({
-    where: { shop, type: "PHOTO_REVIEW", status: { not: "CLOSED" }, ...(productId ? { payload: { path: ["productId"], equals: productId } } : {}) },
+  return db.customerRequest.findMany({
+    where: {
+      shop, type: "PHOTO_REVIEW", status: { not: "CLOSED" },
+      ...(productId ? { payload: { path: ["productId"], equals: productId } } : {}),
+      ...(cursor ? { id: { lt: cursor } } : {}),
+    },
     orderBy: { id: "desc" },
     take: limit,
     select: { id: true, payload: true, createdAt: true },
   });
+}
+
+async function formatPublicReviews(db, shop, records) {
   const counts = await reactionCounts(db, shop, "PHOTO_REVIEW", records.map((record) => record.id));
   return records.map((record) => publicReview(record, counts.get(record.id) || 0));
+}
+
+export async function listPublicReviews({ db, shop, productId, limit = PUBLIC_REVIEW_MAX_PAGE }) {
+  const records = await findPublicReviews({ db, shop, productId, limit });
+  return formatPublicReviews(db, shop, records);
+}
+
+export async function listPublicReviewPage({ db, shop, productId, limit, cursor }) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > PUBLIC_REVIEW_MAX_PAGE) {
+    throw new MobileApiError(400, "INVALID_LIMIT", "limit must be an integer between 1 and 30.");
+  }
+  if (cursor && !/^[a-zA-Z0-9_-]{1,100}$/.test(cursor)) {
+    throw new MobileApiError(400, "INVALID_CURSOR", "Invalid review cursor.");
+  }
+  const records = await findPublicReviews({ db, shop, productId, limit: limit + 1, cursor });
+  const page = records.slice(0, limit);
+  const hasNextPage = records.length > limit;
+  return {
+    reviews: await formatPublicReviews(db, shop, page),
+    pagination: { hasNextPage, nextCursor: hasNextPage ? page.at(-1).id : null },
+  };
 }
 
 /** Validates and saves one review; the same customer text for the same dish is saved once. */

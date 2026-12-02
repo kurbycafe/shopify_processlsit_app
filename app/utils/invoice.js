@@ -88,6 +88,14 @@ export function formatInvoiceNumber(year, sequence) {
   return `${INVOICE_NUMBER_PREFIX}-${year}-${String(sequence).padStart(INVOICE_NUMBER_PAD_LENGTH, "0")}`;
 }
 
+export function invoiceDeliveryNote(order) {
+  if (Array.isArray(order?.advancePaymentDates) && order.advancePaymentDates.length) {
+    const dates = [...new Set(order.advancePaymentDates.map(formatInvoiceDate))].join(", ");
+    return 'Vorauszahlung erhalten am ' + dates + '. Das Lieferdatum steht noch nicht fest.';
+  }
+  return "Das Leistungsdatum entspricht, wenn nicht anders angegeben, dem Rechnungsdatum.";
+}
+
 export function formatInvoiceDate(dateLike) {
   if (!dateLike) return "-";
   const date = new Date(dateLike);

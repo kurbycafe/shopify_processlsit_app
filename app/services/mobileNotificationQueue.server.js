@@ -86,7 +86,19 @@ export async function dispatchMobileNotifications({
     db.customerRequest.findMany({ where: messagesWhere, orderBy: { id: "asc" }, take: limit }),
   ]);
   const messages = [...new Map([...priorityMessages, ...generalMessages].map(row => [row.id, row])).values()].slice(0, limit);
-  for (const message of messages) await expandNotification(db, message);
+  for (const message of messages) {
+    try {
+      await expandNotification(db, message);
+    } catch (error) {
+      if (error?.code === "DEVICE_LIMIT") {
+        await db.customerRequest.updateMany({
+          where: { id: message.id, shop, updatedAt: message.updatedAt },
+          data: { payload: { ...message.payload, expanded: true, expansionError: "DEVICE_LIMIT" } },
+        }).catch(() => {});
+      }
+      console.warn("[Mobile push] Notification expansion failed", { code: error?.code === "DEVICE_LIMIT" ? "DEVICE_LIMIT" : "RETRY" });
+    }
+  }
   // A worker killed after sending has an unknown result. Never automatically
   // re-send a stale lease, because the provider may already have accepted it.
   const staleBefore = new Date(now.getTime() - 120000);

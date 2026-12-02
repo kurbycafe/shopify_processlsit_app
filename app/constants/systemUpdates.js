@@ -3,6 +3,15 @@
 // entry and the "previous updates" list from this array.
 export const SYSTEM_UPDATES = [
   {
+    version: "v1.7.2",
+    date: "2026-11-29",
+    title: "다와요 모바일 앱 내부 테스트 안내",
+    items: [
+      { label: "Android 빌드", text: "다와요 앱 1.3.4 (버전 코드 61) 내부 테스트용 빌드를 준비했습니다." },
+      { label: "설치 안내", text: "Google Play 내부 테스트에 업로드하고 제공된 테스트 링크를 통해 설치할 수 있습니다." },
+    ],
+  },
+  {
     version: "v1.7.1",
     date: "2026-11-25",
     title: "다와요 모바일 앱 최신 버전 업데이트 안내",

@@ -19,6 +19,7 @@ const POST_RESOURCES = new Set([
   "push-token",
 ]);
 const GET_POST_RESOURCES = new Set([
+  "cart-sync",
   "cart-reminder",
   "price-alerts",
   "referral",

@@ -7,13 +7,14 @@ import {
   pickInvoiceSnapshot,
   resolveInvoiceView,
   getOutstandingAmount,
+  invoiceDeliveryNote,
   buildPaymentReference,
   computeInvoiceTotals,
   translateFinancialStatus,
   translatePaymentGateway,
   checkIsB2B,
 } from "../app/utils/invoice.js";
-import { issueInvoiceForOrder, getInvoiceForOrder, getInvoicesForOrders, handleIssueInvoiceIntent, autoIssueInvoiceOnFulfillment, buildSnapshotFromWebhookPayload } from "../app/services/invoiceService.server.js";
+import { issueInvoiceForOrder, getInvoiceForOrder, getInvoicesForOrders, handleIssueInvoiceIntent, autoIssueInvoiceOnFulfillment, issueCustomerOrderInvoice, buildSnapshotFromWebhookPayload } from "../app/services/invoiceService.server.js";
 import {
   COMPANY,
   COMPANY_BANK,
@@ -503,6 +504,42 @@ test("autoIssueInvoiceOnFulfillment ignores unfulfilled, cancelled, or voided or
     payload: { fulfillment_status: "fulfilled", financial_status: "voided" },
   }, mockClient);
   assert.equal(res3, null);
+});
+
+test("paid unshipped orders freeze confirmed payment dates separately from the supply date", async () => {
+  const transactions = [
+    { kind: "AUTHORIZATION", status: "SUCCESS", processedAt: "2026-11-27T13:00:00Z" },
+    { kind: "SALE", status: "FAILURE", processedAt: "2026-11-28T13:00:00Z" },
+    { kind: "CAPTURE", status: "SUCCESS", processedAt: "2026-11-29T13:00:00Z" },
+  ];
+  const order = {
+    name: "#123", displayFinancialStatus: "PAID", displayFulfillmentStatus: "UNFULFILLED",
+    shippingLines: { pageInfo: { hasNextPage: false }, edges: [] },
+    lineItems: { pageInfo: { hasNextPage: false }, edges: [] },
+  };
+  const adminClient = { graphql: async query => ({
+    json: async () => ({ data: { order: query.includes("InvoiceEligibility") ? { ...order, transactions } : order } }),
+  }) };
+  let writes = 0;
+  const tx = {
+    $executeRaw: async () => {},
+    $queryRaw: async () => [{ max_seq: 0 }],
+    inspectionRecord: {
+      findUnique: async () => null,
+      upsert: async ({ create }) => { writes++; return create; },
+    },
+  };
+  const db = { ...tx, $transaction: async fn => fn(tx) };
+  const params = { shop: "test.myshopify.com", orderGid: "gid://shopify/Order/123", adminClient };
+  const invoice = await issueCustomerOrderInvoice(params, db);
+  assert.deepEqual(invoice.snapshot.order.advancePaymentDates, ["2026-11-29T13:00:00Z"]);
+  assert.equal(invoiceDeliveryNote(invoice.snapshot.order), "Vorauszahlung erhalten am 29.11.2026. Das Lieferdatum steht noch nicht fest.");
+  order.displayFulfillmentStatus = "PARTIALLY_FULFILLED";
+  assert.equal(await issueCustomerOrderInvoice(params, db), null);
+  order.displayFulfillmentStatus = "UNFULFILLED";
+  transactions.pop();
+  assert.equal(await issueCustomerOrderInvoice(params, db), null);
+  assert.equal(writes, 1);
 });
 
 test("autoIssueInvoiceOnFulfillment is idempotent if invoice already exists", async () => {

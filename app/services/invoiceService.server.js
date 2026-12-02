@@ -166,6 +166,7 @@ export const ORDER_FOR_INVOICE_QUERY = `#graphql
       email
       note
       displayFinancialStatus
+      displayFulfillmentStatus
       cancelledAt
       cancelReason
       paymentGatewayNames
@@ -199,10 +200,10 @@ export const ORDER_FOR_INVOICE_QUERY = `#graphql
         }
       }
       billingAddress {
-        name company address1 address2 zip city country phone countryCode
+        name company address1 address2 zip city country phone countryCode: countryCodeV2
       }
       shippingAddress {
-        name company address1 address2 zip city country phone countryCode
+        name company address1 address2 zip city country phone countryCode: countryCodeV2
       }
       lineItems(first: 50) {
         pageInfo { hasNextPage endCursor }
@@ -373,12 +374,35 @@ export function buildSnapshotFromWebhookPayload(payload) {
   });
 }
 
+const INVOICE_ELIGIBILITY_QUERY = `query InvoiceEligibility($id: ID!) { order(id: $id) { name cancelledAt displayFulfillmentStatus displayFinancialStatus transactions(first: 100) { kind status processedAt } } }`;
+
+export async function issueCustomerOrderInvoice({ shop, orderGid, adminClient }, client = prisma) {
+  const response = await adminClient.graphql(INVOICE_ELIGIBILITY_QUERY, { variables: { id: orderGid } });
+  const result = await response.json();
+  if (result.errors?.length || !result.data) throw new Error("Invoice eligibility lookup failed");
+  const order = result.data.order;
+  if (!order || order.cancelledAt || order.displayFinancialStatus === "VOIDED") return null;
+  const isAdvance = order.displayFulfillmentStatus !== "FULFILLED";
+  if (isAdvance && (order.displayFinancialStatus !== "PAID" || order.displayFulfillmentStatus === "PARTIALLY_FULFILLED")) return null;
+
+  const advancePaymentDates = isAdvance ? [...new Set((order.transactions || [])
+    .filter(transaction => transaction.status === "SUCCESS" && ["SALE", "CAPTURE"].includes(transaction.kind))
+    .map(transaction => transaction.processedAt)
+    .filter(value => value && Number.isFinite(Date.parse(value))))].sort() : null;
+  if (isAdvance && !advancePaymentDates.length) return null;
+
+  return autoIssueInvoiceOnFulfillment({
+    shop, orderGid, orderName: order.name, adminClient, advancePaymentDates,
+  }, client);
+}
+
 export async function autoIssueInvoiceOnFulfillment({
   shop,
   orderGid,
   orderName,
   payload,
   adminClient,
+  advancePaymentDates = null,
 }, client = prisma) {
   if (!orderGid || !shop) return null;
 
@@ -432,8 +456,13 @@ export async function autoIssueInvoiceOnFulfillment({
       if (json.errors?.length) throw new Error(json.errors.map(error => error.message).join(", "));
       const node = json.data?.order;
       if (node) {
+        if (advancePaymentDates && (node.cancelledAt || node.displayFinancialStatus !== "PAID"
+          || node.displayFulfillmentStatus === "PARTIALLY_FULFILLED")) return null;
         await completeOrderLineItems(adminClient, node);
         snapshot = buildSnapshotFromGraphQLNode(node);
+        if (advancePaymentDates && node.displayFulfillmentStatus !== "FULFILLED") {
+          snapshot.order.advancePaymentDates = advancePaymentDates;
+        }
       }
     } catch (gqlErr) {
       console.warn("[AutoInvoice] GraphQL lookup failed, falling back to webhook payload:", gqlErr?.message);
