@@ -27,7 +27,7 @@ export const meta = ({ data }) => [
 export const headers = () => SECURITY_HEADERS;
 
 function deny(message, status = 403) {
-  return new Response(message, { status, headers: { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
+  return Response.json({ view: null, error: message }, { status, headers: SECURITY_HEADERS });
 }
 
 export const loader = async ({ request, params }) => {
@@ -47,16 +47,27 @@ export const loader = async ({ request, params }) => {
   const view = buildCustomerInvoiceView(invoice);
   if (!view) return deny("Not found.", 404);
 
-  return Response.json({ view }, { headers: SECURITY_HEADERS });
+  return Response.json({ view, error: null }, { headers: SECURITY_HEADERS });
 };
 
 export default function CustomerInvoicePage() {
-  const { view } = useLoaderData();
+  const { view, error } = useLoaderData() || {};
 
   useEffect(() => {
+    if (!view) return undefined;
     const timer = setTimeout(() => window.print(), 600);
     return () => clearTimeout(timer);
-  }, []);
+  }, [view]);
+
+  if (!view) {
+    return (
+      <main style={{ maxWidth: 480, margin: "15vh auto", padding: "32px 24px", fontFamily: "sans-serif", textAlign: "center" }}>
+        <p style={{ fontSize: 15, lineHeight: 1.6, color: "#303030" }}>
+          {error || "Die Rechnung konnte nicht geladen werden."}
+        </p>
+      </main>
+    );
+  }
 
   return (
     <div className="order-detail-page customer-invoice-page">

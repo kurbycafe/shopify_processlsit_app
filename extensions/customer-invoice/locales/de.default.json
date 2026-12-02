@@ -1,7 +1,8 @@
 {
   "menuItem": "Rechnung",
   "heading": "Rechnung herunterladen",
-  "download": "Rechnung (PDF) öffnen",
+  "download": "Rechnung (PDF) herunterladen",
+  "openDirect": "Falls der Download nicht startet, hier direkt öffnen",
   "close": "Schließen",
   "loading": "Rechnung wird geladen …",
   "invoiceNumber": "Rechnungsnummer: {{number}}",

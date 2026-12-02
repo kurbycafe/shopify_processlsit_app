@@ -15,6 +15,7 @@ export function useInvoiceLink(orderId) {
   const [state, setState] = useState({
     status: "idle",
     downloadUrl: "",
+    pdfUrl: "",
     invoiceNumber: "",
     issuedAt: "",
   });
@@ -46,17 +47,23 @@ export function useInvoiceLink(orderId) {
         setState((prev) => ({ ...prev, status: nextStatus }));
         return;
       }
+      const downloadUrl = payload.data.downloadUrl || "";
+      const pdfUrl =
+        payload.data.pdfUrl ||
+        (downloadUrl ? downloadUrl.replace("/customer-invoice/", "/customer-invoice-pdf/") : "");
       setState(
         payload.data.status === "ready"
           ? {
               status: "ready",
-              downloadUrl: payload.data.downloadUrl || "",
+              downloadUrl,
+              pdfUrl,
               invoiceNumber: payload.data.invoiceNumber || "",
               issuedAt: payload.data.issuedAt || "",
             }
           : {
               status: "pending",
               downloadUrl: "",
+              pdfUrl: "",
               invoiceNumber: "",
               issuedAt: "",
             },

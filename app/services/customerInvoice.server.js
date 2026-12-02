@@ -99,11 +99,16 @@ export async function createCustomerInvoiceLink({
   url.searchParams.set("shop", shop);
   url.searchParams.set("t", token);
 
+  const pdfUrl = new URL(`/customer-invoice-pdf/${orderNumeric}`, base);
+  pdfUrl.searchParams.set("shop", shop);
+  pdfUrl.searchParams.set("t", token);
+
   return {
     status: "ready",
     invoiceNumber: invoice.invoiceNumber,
     issuedAt: invoice.issuedAt instanceof Date ? invoice.issuedAt.toISOString() : invoice.issuedAt,
     downloadUrl: url.href,
+    pdfUrl: pdfUrl.href,
   };
 }
 

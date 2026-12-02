@@ -17,14 +17,16 @@ function InvoiceAction() {
     load(true);
   }, [load]);
 
+  const targetUrl = state.pdfUrl || state.downloadUrl;
+
   return (
     <s-customer-account-action heading={t("heading")}>
-      {state.status === "ready" && state.downloadUrl ? (
-        <s-button slot="primary-action" href={state.downloadUrl} target="_blank" onClick={() => shopify.close()}>
+      {state.status === "ready" && targetUrl ? (
+        <s-button slot="primary-action" href={targetUrl} target="_blank">
           {t("download")}
         </s-button>
       ) : null}
-      <s-button slot="secondary-action" onClick={() => shopify.close()}>
+      <s-button slot="secondary-actions" onClick={() => shopify.close()}>
         {t("close")}
       </s-button>
       <InvoiceStatus state={state} onRetry={() => load(true)} />
@@ -45,11 +47,17 @@ export function InvoiceStatus({ state, onRetry }) {
   }
 
   if (state.status === "ready") {
+    const targetUrl = state.pdfUrl || state.downloadUrl;
     return (
       <s-stack direction="block" gap="small-200">
         <s-text type="strong">{t("invoiceNumber", { number: state.invoiceNumber })}</s-text>
         <s-text color="subdued">{t("issuedAt", { date: formatIssuedAt(state.issuedAt) })}</s-text>
         <s-text color="subdued">{t("linkHint")}</s-text>
+        {targetUrl ? (
+          <s-link href={targetUrl} target="_blank">
+            {t("openDirect")}
+          </s-link>
+        ) : null}
       </s-stack>
     );
   }

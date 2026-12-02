@@ -1,7 +1,8 @@
 {
   "menuItem": "Invoice",
   "heading": "Download invoice",
-  "download": "Open invoice (PDF)",
+  "download": "Download invoice (PDF)",
+  "openDirect": "If the download does not start, click here to open directly",
   "close": "Close",
   "loading": "Loading invoice …",
   "invoiceNumber": "Invoice number: {{number}}",

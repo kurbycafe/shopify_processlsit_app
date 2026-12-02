@@ -38,13 +38,13 @@ function OrderStatusBlock() {
             {t("download")}
           </s-button>
         ) : null}
-        {!isPreAuthenticated && state.status === "ready" && state.downloadUrl ? (
+        {!isPreAuthenticated && state.status === "ready" && (state.pdfUrl || state.downloadUrl) ? (
           <>
             <s-stack direction="block" gap="small-100">
               <s-text type="strong">{t("invoiceNumber", { number: state.invoiceNumber })}</s-text>
               <s-text color="subdued">{t("issuedAt", { date: formatIssuedAt(state.issuedAt) })}</s-text>
             </s-stack>
-            <s-button variant="primary" href={state.downloadUrl} target="_blank">
+            <s-button variant="primary" href={state.pdfUrl || state.downloadUrl} target="_blank">
               {t("download")}
             </s-button>
           </>

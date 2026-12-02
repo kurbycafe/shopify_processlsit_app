@@ -1,7 +1,8 @@
 {
   "menuItem": "영수증",
   "heading": "영수증(Rechnung) 다운로드",
-  "download": "영수증 PDF 열기",
+  "download": "영수증 PDF 다운로드",
+  "openDirect": "다운로드가 시작되지 않으면 여기를 눌러 직접 열기",
   "close": "닫기",
   "loading": "영수증을 불러오는 중 …",
   "invoiceNumber": "영수증 번호: {{number}}",

@@ -176,6 +176,7 @@ test("createCustomerInvoiceLink: returns signed downloadUrl when invoice is issu
   assert.equal(result.status, "ready");
   assert.equal(result.invoiceNumber, "RE-2026-0042");
   assert.ok(result.downloadUrl.includes("/customer-invoice/123"));
+  assert.ok(result.pdfUrl.includes("/customer-invoice-pdf/123"));
   assert.ok(result.downloadUrl.includes(`shop=${SHOP}`));
   assert.ok(result.downloadUrl.includes("t="));
 });
