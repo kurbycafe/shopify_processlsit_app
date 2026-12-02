@@ -170,11 +170,11 @@ export default function Dashboard() {
             <InlineStack align="space-between" blockAlign="center" wrap gap="400">
               <BlockStack gap="100">
                 <Text variant="headingMd" as="h2">작업 바로가기</Text>
-                <Text as="p" tone="subdued">1단계 납품서 출력 → 2단계 피킹 → 3단계 주문 검수 순서로 진행하세요.</Text>
+                <Text as="p" tone="subdued">1단계 처리중 리스트 → 2단계 납품서 출력 → 3단계 주문 검수 순서로 진행하세요.</Text>
               </BlockStack>
               <InlineStack gap="200" wrap>
-                <Button variant="primary" onClick={() => navigate("/app/lieferschein")}>납품서 출력 (1단계)</Button>
-                <Button onClick={() => navigate("/app/pick-list")}>처리중 리스트 (2단계)</Button>
+                <Button variant="primary" onClick={() => navigate("/app/pick-list")}>처리중 리스트 (1단계)</Button>
+                <Button onClick={() => navigate("/app/lieferschein")}>납품서 출력 (2단계)</Button>
                 <Button onClick={() => navigate("/app/inspect")}>주문 검수 시작 (3단계)</Button>
                 <Button onClick={() => navigate("/app/inspection-history")}>검수 내역 확인</Button>
                 <Button
