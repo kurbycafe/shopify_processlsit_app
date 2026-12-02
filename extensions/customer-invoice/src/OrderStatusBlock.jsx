@@ -22,6 +22,9 @@ function OrderStatusBlock() {
 
   if (!order || order.cancelledAt) return null;
 
+  const displayOrderName = state.orderName || order.name || "";
+  const targetUrl = state.pdfUrl || state.downloadUrl;
+
   const handleDownloadOrLogin = async () => {
     if ((isPreAuthenticated || state.status === "loginRequired") && typeof shopify.requireLogin === "function") {
       await shopify.requireLogin();
@@ -38,16 +41,28 @@ function OrderStatusBlock() {
             {t("download")}
           </s-button>
         ) : null}
-        {!isPreAuthenticated && state.status === "ready" && (state.pdfUrl || state.downloadUrl) ? (
+        {!isPreAuthenticated && state.status === "ready" && targetUrl ? (
           <>
             <s-stack direction="block" gap="small-100">
+              {displayOrderName ? (
+                <s-text type="strong">{t("orderNumber", { number: displayOrderName })}</s-text>
+              ) : null}
               <s-text type="strong">{t("invoiceNumber", { number: state.invoiceNumber })}</s-text>
               <s-text color="subdued">{t("issuedAt", { date: formatIssuedAt(state.issuedAt) })}</s-text>
+              <s-text color="subdued">{t("linkHint")}</s-text>
             </s-stack>
-            <s-button variant="primary" href={state.pdfUrl || state.downloadUrl} target="_blank">
+            <s-button variant="primary" href={targetUrl} target="_blank">
               {t("download")}
             </s-button>
           </>
+        ) : null}
+        {!isPreAuthenticated && state.status === "expired" ? (
+          <s-stack direction="block" gap="small-200">
+            <s-text color="subdued">{t("expired")}</s-text>
+            <s-button variant="secondary" onClick={handleDownloadOrLogin}>
+              {t("reissue")}
+            </s-button>
+          </s-stack>
         ) : null}
         {!isPreAuthenticated && (state.status === "idle" || state.status === "loading") ? (
           <s-skeleton-paragraph content={t("loading")}></s-skeleton-paragraph>

@@ -17,15 +17,8 @@ function InvoiceAction() {
     load(true);
   }, [load]);
 
-  const targetUrl = state.pdfUrl || state.downloadUrl;
-
   return (
     <s-customer-account-action heading={t("heading")}>
-      {state.status === "ready" && targetUrl ? (
-        <s-button slot="primary-action" href={targetUrl} target="_blank">
-          {t("download")}
-        </s-button>
-      ) : null}
       <s-button slot="secondary-actions" onClick={() => shopify.close()}>
         {t("close")}
       </s-button>
@@ -49,15 +42,31 @@ export function InvoiceStatus({ state, onRetry }) {
   if (state.status === "ready") {
     const targetUrl = state.pdfUrl || state.downloadUrl;
     return (
-      <s-stack direction="block" gap="small-200">
-        <s-text type="strong">{t("invoiceNumber", { number: state.invoiceNumber })}</s-text>
-        <s-text color="subdued">{t("issuedAt", { date: formatIssuedAt(state.issuedAt) })}</s-text>
-        <s-text color="subdued">{t("linkHint")}</s-text>
+      <s-stack direction="block" gap="base">
+        <s-stack direction="block" gap="small-100">
+          {state.orderName ? (
+            <s-text type="strong">{t("orderNumber", { number: state.orderName })}</s-text>
+          ) : null}
+          <s-text type="strong">{t("invoiceNumber", { number: state.invoiceNumber })}</s-text>
+          <s-text color="subdued">{t("issuedAt", { date: formatIssuedAt(state.issuedAt) })}</s-text>
+          <s-text color="subdued">{t("linkHint")}</s-text>
+        </s-stack>
         {targetUrl ? (
-          <s-link href={targetUrl} target="_blank">
-            {t("openDirect")}
-          </s-link>
+          <s-button variant="primary" href={targetUrl} target="_blank">
+            {t("download")}
+          </s-button>
         ) : null}
+      </s-stack>
+    );
+  }
+
+  if (state.status === "expired") {
+    return (
+      <s-stack direction="block" gap="small-200">
+        <s-banner tone="info">{t("expired")}</s-banner>
+        <s-button variant="secondary" onClick={onRetry}>
+          {t("reissue")}
+        </s-button>
       </s-stack>
     );
   }

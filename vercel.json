@@ -39,7 +39,7 @@
   ],
   "functions": {
     "api/invoice-pdf.js": {
-      "includeFiles": "{app/assets/fonts/**,node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm,node_modules/@sparticuz/chromium/bin/**}"
+      "includeFiles": "{app/assets/fonts/**,node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm}"
     }
   }
 }

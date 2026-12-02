@@ -10,6 +10,10 @@ import {
   buildCustomerInvoiceView,
   CustomerInvoiceError,
 } from "../app/services/customerInvoice.server.js";
+import {
+  createInvoiceDownloadTicket,
+  consumeInvoiceDownloadTicket,
+} from "../app/services/customerInvoiceTickets.server.js";
 
 const TEST_SECRET = "test-secret-for-tokens";
 const SHOP = "dawayo.myshopify.com";
@@ -311,4 +315,108 @@ test("customer-invoice extension bundles with preact/jsx-runtime (not react) and
   assert.equal(body.childNodes.length, 1, "MenuItem must mount one <s-button> node");
   assert.equal(body.childNodes[0].localName, "s-button");
   assert.equal(body.childNodes[0].childNodes[0].data, "Rechnung");
+});
+
+test("opaque invoice download ticket hides identifiers, expires in 2m, and prevents replay", async () => {
+  const rows = new Map();
+  let seq = 0;
+  const db = {
+    customerRequest: {
+      create: async ({ data }) => {
+        const rec = { id: `t_${++seq}`, updatedAt: new Date("2026-12-02T10:00:00Z"), ...structuredClone(data) };
+        rows.set(rec.requestKey, rec);
+        return rec;
+      },
+      findUnique: async ({ where }) => {
+        const rec = rows.get(where.requestKey);
+        return rec ? structuredClone(rec) : null;
+      },
+      updateMany: async ({ where, data }) => {
+        for (const rec of rows.values()) {
+          if (rec.id !== where.id || rec.status !== where.status) continue;
+          if (where.updatedAt && +new Date(rec.updatedAt) !== +new Date(where.updatedAt)) continue;
+          Object.assign(rec, structuredClone(data), { updatedAt: new Date(Date.now() + ++seq) });
+          return { count: 1 };
+        }
+        return { count: 0 };
+      },
+    },
+    inspectionRecord: {
+      findFirst: async () => ({
+        invoiceNumber: "RE-2026-10205",
+        invoiceIssuedAt: new Date("2026-11-30T10:00:00Z"),
+        invoiceSnapshot: { order: { name: "#36414", items: [] }, taxDisplayMode: "GROSS" },
+      }),
+    },
+  };
+  const admin = {
+    graphql: async () => ({
+      json: async () => ({
+        data: { order: { id: "gid://shopify/Order/999001", name: "#36414", customer: { id: "gid://shopify/Customer/888002" } } },
+      }),
+    }),
+  };
+
+  const t0 = 1_796_200_000_000;
+  const link = await createCustomerInvoiceLink({
+    sessionToken: { dest: `https://${SHOP}`, sub: "gid://shopify/Customer/888002" },
+    orderId: "gid://shopify/Order/999001",
+    appUrl: "https://process-list-beryl.vercel.app",
+    getAdmin: async () => admin,
+    db,
+    now: t0,
+  });
+
+  assert.equal(link.status, "ready");
+  assert.equal(link.orderName, "#36414");
+  assert.equal(link.expiresInSeconds, 120);
+  assert.ok(link.pdfUrl.startsWith("https://process-list-beryl.vercel.app/customer-invoice-pdf/t?k="));
+  assert.equal(link.pdfUrl.includes("999001"), false, "orderId must not appear in opaque URL");
+  assert.equal(link.pdfUrl.includes("888002"), false, "customerId must not appear in opaque URL");
+  assert.equal(link.pdfUrl.includes(SHOP), false, "shop domain must not appear in opaque URL");
+
+  const ticket = new URL(link.pdfUrl).searchParams.get("k");
+  // Raw ticket must never be stored directly in DB
+  for (const [key, rec] of rows.entries()) {
+    assert.equal(key.includes(ticket), false);
+    assert.equal(JSON.stringify(rec).includes(ticket), false);
+  }
+
+  // First download succeeds
+  const first = await consumeInvoiceDownloadTicket({ db, ticket, now: t0 + 1000 });
+  assert.deepEqual(first, {
+    shop: SHOP,
+    orderId: "999001",
+    customerId: "888002",
+    invoiceNumber: "RE-2026-10205",
+  });
+
+  // Immediate browser download-manager retry within 15s succeeds once
+  const retry = await consumeInvoiceDownloadTicket({ db, ticket, now: t0 + 5000 });
+  assert.equal(retry.orderId, "999001");
+
+  // Third download is permanently rejected
+  assert.equal(await consumeInvoiceDownloadTicket({ db, ticket, now: t0 + 6000 }), null);
+
+  // Separate ticket rejected after 15s grace window following first use
+  const secondIssued = await createInvoiceDownloadTicket({
+    db,
+    shop: SHOP,
+    orderId: "999001",
+    customerId: "888002",
+    invoiceNumber: "RE-2026-10205",
+    now: t0,
+  });
+  assert.ok(await consumeInvoiceDownloadTicket({ db, ticket: secondIssued.ticket, now: t0 + 1000 }));
+  assert.equal(await consumeInvoiceDownloadTicket({ db, ticket: secondIssued.ticket, now: t0 + 20_000 }), null);
+
+  // Separate ticket rejected after 120s TTL
+  const thirdIssued = await createInvoiceDownloadTicket({
+    db,
+    shop: SHOP,
+    orderId: "999001",
+    customerId: "888002",
+    now: t0,
+  });
+  assert.equal(await consumeInvoiceDownloadTicket({ db, ticket: thirdIssued.ticket, now: t0 + 121_000 }), null);
 });
