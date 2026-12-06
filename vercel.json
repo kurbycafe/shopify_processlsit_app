@@ -35,6 +35,10 @@
     {
       "schedule": "7 * * * *",
       "path": "/api/arrivals-sync"
+    },
+    {
+      "schedule": "15 2 * * *",
+      "path": "/api/price-history-sync"
     }
   ],
   "functions": {
