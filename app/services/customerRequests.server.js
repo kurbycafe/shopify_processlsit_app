@@ -5,7 +5,7 @@ import { reviewReward } from "./customerLoyalty.server.js";
 import {customerReaction,requireCustomer,reviewImage} from "./customerCommunity.server.js";
 import { createHash } from "node:crypto";
 import { MobileApiError, readPage } from "./mobileApi.server.js";
-import { listPublicReviews, listPublicReviewPage, createReview } from "./productReviews.server.js";
+import { listPublicReviews, listPublicReviewPage, createReview, reviewSummary } from "./productReviews.server.js";
 import { ensureCustomerB2bCoupon } from "./b2bCoupon.server.js";
 import { notifyAdminOfCustomerRequest } from "./adminOperationAlerts.server.js";
 import { attachOrderInspections } from "./customerRequestInspections.server.js";
@@ -362,6 +362,7 @@ export async function customerPhotoReviews({ db, shop, request, verify, input, l
   if (input === undefined) {
     const params = new URL(request.url).searchParams;
     const productId = params.get("productId");
+    if (params.get("summary") === "1") return { summary: await reviewSummary({ db, shop }) };
     if (params.has("limit") || params.has("cursor")) {
       const { first: limit, after: cursor } = readPage(params);
       return listPublicReviewPage({ db, shop, productId, limit, cursor });

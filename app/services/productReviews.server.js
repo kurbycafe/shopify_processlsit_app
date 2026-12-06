@@ -41,6 +41,18 @@ export function publicReview(record, likes = 0) {
 
 const PUBLIC_REVIEW_MAX_PAGE = 30;
 
+/** Average rating and count per product for product cards, aggregated in SQL so review photos are not loaded. */
+export async function reviewSummary({ db, shop }) {
+  if (typeof db.$queryRaw !== "function") throw new MobileApiError(503, "NOT_CONFIGURED", "Photo reviews are unavailable.");
+  const rows = await db.$queryRaw`
+    SELECT "payload"->>'productId' AS "productId", AVG(("payload"->>'rating')::int)::float AS "average", COUNT(*)::int AS "count"
+    FROM "CustomerRequest"
+    WHERE "shop" = ${shop} AND "type" = 'PHOTO_REVIEW' AND "status" <> 'CLOSED'
+      AND "payload"->>'rating' IN ('1', '2', '3', '4', '5') AND "payload"->>'productId' LIKE 'gid://shopify/Product/%'
+    GROUP BY 1`;
+  return Object.fromEntries(rows.map((row) => [row.productId, { average: Math.round(Number(row.average) * 10) / 10, count: Number(row.count) }]));
+}
+
 async function findPublicReviews({ db, shop, productId, limit, cursor }) {
   if (!db.customerRequest?.findMany) throw new MobileApiError(503, "NOT_CONFIGURED", "Photo reviews are unavailable.");
   if (productId && !PRODUCT_ID.test(productId)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid product ID.");
