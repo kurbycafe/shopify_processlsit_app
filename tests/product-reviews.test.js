@@ -12,6 +12,7 @@ function memoryDb() {
   const rows = [];
   const matches = (row, where = {}) => {
     if (typeof where.shop === "string" && row.shop !== where.shop) return false;
+    if (Array.isArray(where.shop?.in) && !where.shop.in.includes(row.shop)) return false;
     if (where.type && row.type !== where.type) return false;
     if (typeof where.id === "string" && row.id !== where.id) return false;
     if (where.id?.lt && !(row.id < where.id.lt)) return false;
@@ -108,4 +109,10 @@ test("admin reviews paginate and search beyond the newest 200 without losing mat
  assert.equal(seen.length,230); assert.equal(new Set(seen).size,230);
  const found=await adminListReviews({db,shop:SHOP,query:'rare old'});assert.equal(found.reviews[0].id,'r0000');
  await assert.rejects(adminListReviews({db,shop:SHOP,cursor:'../bad'}),{status:400});
+});
+
+test("product-reviews storefront asset stays under Shopify Theme Check 10 KB limit", async () => {
+  const { statSync } = await import("node:fs");
+  const size = statSync(new URL("../extensions/product-reviews/assets/product-reviews.js", import.meta.url)).size;
+  assert.ok(size <= 10000, `product-reviews.js must stay <= 10000 B (got ${size} B)`);
 });

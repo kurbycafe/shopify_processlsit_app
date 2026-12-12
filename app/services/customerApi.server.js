@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { CUSTOMER_ACCOUNT_API_VERSION } from "../config/apiVersion.js";
 import { MOBILE_CORS_ALLOW_HEADERS, REQUIRED_MOBILE_ORIGINS } from "../utils/cors.server.js";
 import { MobileApiError } from "./mobileApi.server.js";
 import { limitCustomerWrite } from "./rateLimit.server.js";
 
 const DEFAULT_CUSTOMER_ACCOUNT_URL =
-  "https://shopify.com/99898655049/account/customer/api/2026-01/graphql";
+  `https://shopify.com/99898655049/account/customer/api/${CUSTOMER_ACCOUNT_API_VERSION}/graphql`;
 const POST_RESOURCES = new Set([
   "guest-notice-device",
   "community-reactions", "account-delete-request",
@@ -64,6 +65,14 @@ export function createCustomerHandler(resolve, env = process.env, { limit = env 
       const shop = customerShop(env);
       if (request.method !== "GET" && limit) await limit(request, params.resource);
       const data = await resolve({ request, resource: params.resource, shop });
+      if (
+        request.method === "GET" &&
+        !request.headers.get("authorization") &&
+        params.resource === "photo-reviews" &&
+        new URL(request.url).searchParams.get("summary") === "1"
+      ) {
+        headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=60";
+      }
       return Response.json({ success: true, data, meta: { requestId, version: "v1" } }, { headers });
     } catch (error) {
       const known = error instanceof MobileApiError;

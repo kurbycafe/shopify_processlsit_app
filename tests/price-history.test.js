@@ -55,3 +55,30 @@ test("sync writes only changed variants and stops on Shopify errors", async () =
   assert.equal(calls.at(-1).metafields[0].ownerId, "gid://shopify/ProductVariant/2");
   await assert.rejects(syncPriceHistory({ query: async () => ({ errors: [{ message: "x" }] }) }), /DEFINITION_FAILED/);
 });
+
+test("sync supports skipDefinition and enforces time budget during multi-batch writes", async () => {
+  let definitionCalls = 0;
+  let writeCalls = 0;
+  const nodes = Array.from({ length: 75 }, (_, i) => ({
+    id: `gid://shopify/ProductVariant/${i + 1}`,
+    price: "2.50",
+    history: null,
+  }));
+  const query = async (q) => {
+    if (q.includes("metafieldDefinitionCreate")) {
+      definitionCalls++;
+      return { data: { metafieldDefinitionCreate: { userErrors: [] } } };
+    }
+    if (q.includes("productVariants")) {
+      return { data: { productVariants: { nodes, pageInfo: { hasNextPage: false } } } };
+    }
+    writeCalls++;
+    await new Promise((r) => setTimeout(r, 15));
+    return { data: { metafieldsSet: { userErrors: [] } } };
+  };
+  const res = await syncPriceHistory({ query, now: new Date("2026-12-06T12:00:00Z"), budgetMs: 10, skipDefinition: true });
+  assert.equal(definitionCalls, 0);
+  assert.equal(writeCalls, 2, "first concurrent wave runs, then stops because budgetMs elapsed");
+  assert.equal(res.updated, 50);
+  assert.equal(res.complete, false);
+});

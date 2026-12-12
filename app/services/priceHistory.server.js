@@ -1,16 +1,17 @@
+import { berlinToday } from "../utils/berlinDate.js";
+export { berlinToday };
+
 // EU Omnibus / PAngV §11: a price reduction must show the lowest price of the 30 days
 // before it. Shopify keeps no price history, so a daily cron stores price changes in a
 // variant metafield that the app and the theme read: {"history":[{"d","c"}],"lowestPrior":cents|null}.
 const NAMESPACE = "dawayo";
 const KEY = "price_history";
 const DAY_MS = 86400000;
+const WRITE_BATCH_SIZE = 25;
+const WRITE_CONCURRENCY = 2;
 
 const cents = (value) => /^\d{1,9}(?:\.\d{1,2})?$/.test(String(value ?? "")) ? Math.round(Number(value) * 100) : null;
 const dayNumber = (isoDate) => Date.parse(`${isoDate}T00:00:00Z`) / DAY_MS;
-
-export function berlinToday(now = new Date()) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-}
 
 function readHistory(raw) {
   try {
@@ -59,14 +60,16 @@ const SET_MUTATION = `#graphql
     metafieldsSet(metafields: $metafields) { userErrors { field message } }
   }`;
 
-export async function syncPriceHistory({ query, now = new Date(), budgetMs = 50000 }) {
+export async function syncPriceHistory({ query, now = new Date(), budgetMs = 50000, skipDefinition = false }) {
   const started = Date.now();
-  const definition = await query(DEFINITION_MUTATION, { definition: {
-    name: "Price history (30 days)", namespace: NAMESPACE, key: KEY, ownerType: "PRODUCTVARIANT", type: "json",
-    access: { storefront: "PUBLIC_READ" },
-  } });
-  const definitionErrors = definition?.data?.metafieldDefinitionCreate?.userErrors || [];
-  if (definition?.errors?.length || definitionErrors.some((e) => e.code !== "TAKEN")) throw new Error("PRICE_HISTORY_DEFINITION_FAILED");
+  if (!skipDefinition) {
+    const definition = await query(DEFINITION_MUTATION, { definition: {
+      name: "Price history (30 days)", namespace: NAMESPACE, key: KEY, ownerType: "PRODUCTVARIANT", type: "json",
+      access: { storefront: "PUBLIC_READ" },
+    } });
+    const definitionErrors = definition?.data?.metafieldDefinitionCreate?.userErrors || [];
+    if (definition?.errors?.length || definitionErrors.some((e) => e.code !== "TAKEN")) throw new Error("PRICE_HISTORY_DEFINITION_FAILED");
+  }
 
   const today = berlinToday(now);
   let after = null, scanned = 0, updated = 0, complete = false;
@@ -78,13 +81,23 @@ export async function syncPriceHistory({ query, now = new Date(), budgetMs = 500
     const changes = connection.nodes
       .map((v) => ({ ownerId: v.id, value: nextPriceHistory(v.history?.value, v.price, today) }))
       .filter((m) => m.value !== null);
-    for (let i = 0; i < changes.length; i += 25) {
-      const metafields = changes.slice(i, i + 25).map((m) => ({ ...m, namespace: NAMESPACE, key: KEY, type: "json" }));
-      const result = await query(SET_MUTATION, { metafields });
-      if (result?.errors?.length || result?.data?.metafieldsSet?.userErrors?.length) throw new Error("PRICE_HISTORY_WRITE_FAILED");
-      updated += metafields.length;
+    const batches = [];
+    for (let i = 0; i < changes.length; i += WRITE_BATCH_SIZE) {
+      batches.push(changes.slice(i, i + WRITE_BATCH_SIZE).map((m) => ({ ...m, namespace: NAMESPACE, key: KEY, type: "json" })));
+    }
+    let timedOut = false;
+    for (let i = 0; i < batches.length; i += WRITE_CONCURRENCY) {
+      if (i > 0 && Date.now() - started >= budgetMs) { timedOut = true; break; }
+      const wave = batches.slice(i, i + WRITE_CONCURRENCY);
+      const results = await Promise.all(wave.map((metafields) => query(SET_MUTATION, { metafields })));
+      for (let j = 0; j < results.length; j++) {
+        const result = results[j];
+        if (result?.errors?.length || result?.data?.metafieldsSet?.userErrors?.length) throw new Error("PRICE_HISTORY_WRITE_FAILED");
+        updated += wave[j].length;
+      }
     }
     scanned += connection.nodes.length;
+    if (timedOut) break;
     if (!connection.pageInfo?.hasNextPage) { complete = true; break; }
     after = connection.pageInfo.endCursor;
   }

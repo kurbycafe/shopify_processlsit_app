@@ -158,7 +158,10 @@ test('support-request, subscription-request, push-token, and photo-reviews persi
         stored.set(where.requestKey, rec);
         return rec;
       },
-      findMany: async ({ where }) => [...stored.values()].filter((r) => r.shop === where.shop && r.type === where.type),
+      findMany: async ({ where }) => [...stored.values()].filter((r) => {
+        const shopMatch = Array.isArray(where.shop?.in) ? where.shop.in.includes(r.shop) : r.shop === where.shop;
+        return shopMatch && r.type === where.type;
+      }),
       findFirst: async ({ where }) => [...stored.values()].find((r) => r.id === where.id && r.shop === where.shop && r.type === where.type) || null,
       update: async ({ where, data }) => {
         const rec = [...stored.values()].find((r) => r.id === where.id);

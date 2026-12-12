@@ -1,5 +1,5 @@
 import prisma, { ensureDatabaseSchema } from "../db.server.js";
-import { normalizeProductType } from "../utils/productTemperatures.js";
+import { normalizeProductType, isIcePackageVariant } from "../utils/productTemperatures.js";
 import { shippableQuantity } from "../utils/shipQuantity.js";
 import { checkIsB2B } from "../utils/invoice.js";
 import { detectOrderCancellationStatus } from "../utils/cancellationDetector.js";
@@ -362,7 +362,7 @@ export async function loadLieferscheinDetail({ admin, shop, db = prisma, rawIds 
       else if (weightUnit === "OUNCES") grams = weightValue * 28.3495;
 
       const variantGid = variant?.id || "";
-      const isIcePackage = variantGid.endsWith("/54301230268745");
+      const isIcePackage = isIcePackageVariant(variantGid);
       const imageUrl = variant?.image?.url || variant?.image?.src || product?.featuredImage?.url || product?.featuredImage?.src || null;
 
       const unitOriginalRaw = parseFloat(item.originalUnitPriceSet?.shopMoney?.amount || "0.00");

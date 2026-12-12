@@ -40,25 +40,60 @@ export function publicReview(record, likes = 0) {
 }
 
 const PUBLIC_REVIEW_MAX_PAGE = 30;
+const REVIEW_SUMMARY_TTL_MS = 60 * 1000;
+const reviewSummaryCaches = new WeakMap();
+
+function summaryCacheFor(db) {
+  let cache = reviewSummaryCaches.get(db);
+  if (!cache) {
+    cache = new Map();
+    reviewSummaryCaches.set(db, cache);
+  }
+  return cache;
+}
+
+export function clearReviewSummaryCache(db, shop) {
+  if (!db || typeof db !== "object") return;
+  const cache = reviewSummaryCaches.get(db);
+  if (!cache) return;
+  if (!shop) {
+    cache.clear();
+    return;
+  }
+  const aliases = getShopAliases(shop);
+  cache.delete(aliases.join(","));
+  for (const alias of aliases) cache.delete(alias);
+}
 
 /** Average rating and count per product for product cards, aggregated in SQL so review photos are not loaded. */
 export async function reviewSummary({ db, shop }) {
-  if (typeof db.$queryRaw !== "function") throw new MobileApiError(503, "NOT_CONFIGURED", "Photo reviews are unavailable.");
+  if (!db || typeof db.$queryRaw !== "function") throw new MobileApiError(503, "NOT_CONFIGURED", "Photo reviews are unavailable.");
+  const aliases = getShopAliases(shop);
+  const cacheKey = aliases.join(",");
+  const cache = summaryCacheFor(db);
+  const now = Date.now();
+  const cached = cache.get(cacheKey);
+  if (cached && cached.expiresAt > now) return cached.value;
+
   const rows = await db.$queryRaw`
     SELECT "payload"->>'productId' AS "productId", AVG(("payload"->>'rating')::int)::float AS "average", COUNT(*)::int AS "count"
     FROM "CustomerRequest"
-    WHERE "shop" = ${shop} AND "type" = 'PHOTO_REVIEW' AND "status" <> 'CLOSED'
+    WHERE "shop" = ANY(${aliases}) AND "type" = 'PHOTO_REVIEW' AND "status" <> 'CLOSED'
       AND "payload"->>'rating' IN ('1', '2', '3', '4', '5') AND "payload"->>'productId' LIKE 'gid://shopify/Product/%'
     GROUP BY 1`;
-  return Object.fromEntries(rows.map((row) => [row.productId, { average: Math.round(Number(row.average) * 10) / 10, count: Number(row.count) }]));
+  const summary = Object.fromEntries(rows.map((row) => [row.productId, { average: Math.round(Number(row.average) * 10) / 10, count: Number(row.count) }]));
+  cache.set(cacheKey, { value: summary, expiresAt: now + REVIEW_SUMMARY_TTL_MS });
+  return summary;
 }
 
 async function findPublicReviews({ db, shop, productId, limit, cursor }) {
   if (!db.customerRequest?.findMany) throw new MobileApiError(503, "NOT_CONFIGURED", "Photo reviews are unavailable.");
   if (productId && !PRODUCT_ID.test(productId)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid product ID.");
+  const aliases = getShopAliases(shop);
   return db.customerRequest.findMany({
     where: {
-      shop, type: "PHOTO_REVIEW", status: { not: "CLOSED" },
+      shop: aliases.length > 1 ? { in: aliases } : shop,
+      type: "PHOTO_REVIEW", status: { not: "CLOSED" },
       ...(productId ? { payload: { path: ["productId"], equals: productId } } : {}),
       ...(cursor ? { id: { lt: cursor } } : {}),
     },
@@ -107,12 +142,14 @@ export async function createReview({ db, shop, customerId, input, source }) {
   const date = new Date().toISOString().split("T")[0].replace(/-/g, ".");
   const payload = { userName, dishName, comment, rating: input.rating, date, image, productId, productTitle: text(input.productTitle, 300), source };
   const requestKey = createHash("sha256").update(JSON.stringify([shop, "PHOTO_REVIEW", customerId || userName, dishName, comment])).digest("hex");
-  return db.customerRequest.upsert({
+  const record = await db.customerRequest.upsert({
     where: { requestKey },
     create: { shop, customerId, type: "PHOTO_REVIEW", requestKey, payload },
     update: {},
     select: { id: true, createdAt: true, payload: true },
   });
+  clearReviewSummaryCache(db, shop);
+  return record;
 }
 
 // ---- Admin -------------------------------------------------------------
@@ -143,9 +180,11 @@ export async function adminListReviews({ db, shop, source = "all", visibility = 
 export async function adminSetReviewHidden({ db, shop, id, hidden }) {
   const result = await db.customerRequest.updateMany({ where: { id, shop: { in: getShopAliases(shop) }, type: "PHOTO_REVIEW" }, data: { status: hidden ? "CLOSED" : "REQUESTED" } });
   if (result.count !== 1) throw new MobileApiError(404, "NOT_FOUND", "Review not found.");
+  clearReviewSummaryCache(db, shop);
 }
 
 export async function adminDeleteReview({ db, shop, id }) {
   const result = await db.customerRequest.deleteMany({ where: { id, shop: { in: getShopAliases(shop) }, type: "PHOTO_REVIEW" } });
   if (result.count !== 1) throw new MobileApiError(404, "NOT_FOUND", "Review not found.");
+  clearReviewSummaryCache(db, shop);
 }

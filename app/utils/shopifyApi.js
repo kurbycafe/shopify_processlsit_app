@@ -5,6 +5,14 @@ export async function executeGraphQLWithRetry(admin, query, variables = {}, maxR
   while (attempt <= maxRetries) {
     try {
       const response = await admin.graphql(query, { variables });
+      if (response?.status === 429 && attempt < maxRetries) {
+        const retryAfterSec = Number(response.headers?.get?.("Retry-After"));
+        const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : delay;
+        attempt++;
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        delay *= 2;
+        continue;
+      }
       const payload = await response.json();
 
       const hasThrottled = payload?.errors?.some(

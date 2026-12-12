@@ -223,3 +223,39 @@ test("shared Code128 encoder produces valid start/stop patterns and routes reuse
   assert.match(listRoute, /checkIsB2B.*from "\.\.\/utils\/invoice\.js"/);
   assert.doesNotMatch(listRoute, /function checkIsB2B/);
 });
+
+test("lieferschein list helper paginates large orders and formats timestamps in Europe/Berlin", async () => {
+  const { completeListLineItems, formatBerlinOrderDateTime, formatBerlinPrintedAt } = await import("../app/services/lieferscheinList.server.js");
+  const { isIcePackageVariant } = await import("../app/utils/productTemperatures.js");
+  assert.equal(isIcePackageVariant("gid://shopify/ProductVariant/54301230268745"), true);
+  assert.equal(isIcePackageVariant("gid://shopify/ProductVariant/99999"), false);
+
+  const calls = [];
+  const edges = [
+    { node: { id: "gid://shopify/Order/1", lineItems: { pageInfo: { hasNextPage: false }, edges: [{ node: { id: "li-1", quantity: 1 } }] } } },
+    { node: { id: "gid://shopify/Order/2", lineItems: { pageInfo: { hasNextPage: true, endCursor: "c1" }, edges: [{ node: { id: "li-2", quantity: 1 } }] } } },
+  ];
+  await completeListLineItems(null, edges, {
+    query: async (_admin, _gql, vars) => {
+      calls.push(vars);
+      return {
+        data: {
+          order: {
+            lineItems: {
+              pageInfo: { hasNextPage: false, endCursor: "c2" },
+              edges: [{ node: { id: "li-3", quantity: 2 } }],
+            },
+          },
+        },
+      };
+    },
+  });
+  assert.deepEqual(calls, [{ id: "gid://shopify/Order/2", after: "c1" }]);
+  assert.equal(edges[1].node.lineItems.edges.length, 2);
+
+  // 2026-07-01T22:30:00Z is 2026-07-02 00:30 in Europe/Berlin (CEST, UTC+2)
+  const summer = formatBerlinOrderDateTime("2026-07-01T22:30:00Z");
+  assert.equal(summer.createdAt, "2.7.2026");
+  assert.equal(summer.createdTime, "00:30");
+  assert.equal(formatBerlinPrintedAt("2026-07-01T22:30:05Z"), "02.07.2026, 00:30:05");
+});

@@ -37,4 +37,4 @@ database.sqlite
 /test.json
 *_dump*.txt
 /build_*.txt
-/scratch/*.log
+/scratch/

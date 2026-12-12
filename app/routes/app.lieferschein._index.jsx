@@ -1,5 +1,7 @@
-import { normalizeProductType } from "../utils/productTemperatures.js";
+import { normalizeProductType, isIcePackageVariant } from "../utils/productTemperatures.js";
 import { shippableQuantity } from "../utils/shipQuantity.js";
+import { executeGraphQLWithRetry } from "../utils/shopifyApi.js";
+import { completeListLineItems, formatBerlinOrderDateTime, formatBerlinPrintedAt } from "../services/lieferscheinList.server.js";
 import { useLoaderData, useFetcher, Link, useSearchParams } from "react-router";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { authenticate, generatePrintToken } from "../shopify.server";
@@ -135,8 +137,8 @@ export const loader = async ({ request }) => {
       variables.after = after;
     }
 
-    const response = isDraftMode
-      ? await admin.graphql(`
+    const responseJson = isDraftMode
+      ? await executeGraphQLWithRetry(admin, `
         #graphql
         query getDawayoDetailedDraftOrders($first: Int, $last: Int, $after: String, $before: String, $query: String) {
           draftOrders(
@@ -170,6 +172,10 @@ export const loader = async ({ request }) => {
                   name company address1 address2 zip city country phone countryCode
                 }
                 lineItems(first: 50) {
+                  pageInfo {
+                    hasNextPage
+                    endCursor
+                  }
                   edges {
                     node {
                       id
@@ -187,10 +193,8 @@ export const loader = async ({ request }) => {
             }
           }
         }
-      `, {
-        variables
-      })
-      : await admin.graphql(`
+      `, variables)
+      : await executeGraphQLWithRetry(admin, `
         #graphql
         query getDawayoDetailedOrders($first: Int, $last: Int, $after: String, $before: String, $query: String) {
           orders(
@@ -232,6 +236,10 @@ export const loader = async ({ request }) => {
                   name company address1 address2 zip city country phone countryCode
                 }
                 lineItems(first: 50) {
+                  pageInfo {
+                    hasNextPage
+                    endCursor
+                  }
                   edges {
                     node {
                       id
@@ -251,11 +259,7 @@ export const loader = async ({ request }) => {
             }
           }
         }
-      `, {
-        variables
-      });
-
-    const responseJson = await response.json();
+      `, variables);
 
     if (responseJson?.errors?.length > 0) {
       const errMsg = responseJson.errors.map((e) => e.message).join(", ");
@@ -290,6 +294,8 @@ export const loader = async ({ request }) => {
       }
       return true;
     });
+
+    await completeListLineItems(admin, validEdges, { isDraftMode });
 
     const orders = validEdges.map((edge) => {
       const node = edge.node;
@@ -327,7 +333,7 @@ export const loader = async ({ request }) => {
         totalOrderQty += qty;
 
         const variantGid = item.variant?.id || "";
-        if (variantGid.endsWith("/54301230268745")) {
+        if (isIcePackageVariant(variantGid)) {
           hasIcePackage = true;
         }
 
@@ -355,7 +361,6 @@ export const loader = async ({ request }) => {
             cancelReason: node.cancelReason,
             returnStatus: node.returnStatus,
             tags: node.tags,
-            events: (node.events?.edges || []).map((e) => e.node),
           });
 
       const hasCancellationRequest = detection.hasCancellationRequest;
@@ -363,6 +368,7 @@ export const loader = async ({ request }) => {
       const isCustomerHold = detection.isCustomerHold;
 
       const isB2B = checkIsB2B(node.shippingAddress);
+      const { createdAt, createdTime } = formatBerlinOrderDateTime(node.createdAt);
 
       return {
         id: node.id,
@@ -370,10 +376,8 @@ export const loader = async ({ request }) => {
         draftStatus: node.status || null,
         name: node.name,
         createdAtRaw: node.createdAt || null,
-        createdAt: node.createdAt ? new Date(node.createdAt).toLocaleDateString("de-DE") : "-",
-        createdTime: node.createdAt
-          ? new Date(node.createdAt).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })
-          : "-",
+        createdAt,
+        createdTime,
         email: node.email || "-",
         financialStatus: isDraftMode ? (node.status === "COMPLETED" ? "PAID" : "PENDING") : (node.displayFinancialStatus || "UNKNOWN"),
         fulfillmentStatus: isDraftMode ? null : (node.displayFulfillmentStatus || null),
@@ -401,26 +405,19 @@ export const loader = async ({ request }) => {
     const ordersWithCombinedInfo = annotateCombinedShipping(orders);
 
     const orderIds = ordersWithCombinedInfo.map((o) => o.id);
-    const printedRecords = await prisma.inspectionRecord.findMany({
-      where: { orderId: { in: orderIds } },
-      select: { orderId: true, isLieferscheinPrinted: true, lieferscheinPrintedAt: true, isPickListPrinted: true, isCancelAlertSent: true }
-    });
+    const printedRecords = orderIds.length > 0
+      ? await prisma.inspectionRecord.findMany({
+          where: { orderId: { in: orderIds } },
+          select: { orderId: true, isLieferscheinPrinted: true, lieferscheinPrintedAt: true, isPickListPrinted: true, isCancelAlertSent: true }
+        })
+      : [];
 
     const printedByOrderId = new Map(printedRecords.map((r) => [r.orderId, r]));
     const ordersWithPrintStatus = ordersWithCombinedInfo.map((order) => {
       const dbRecord = printedByOrderId.get(order.id);
-
-      let printedAtStr = null;
-      if (dbRecord && dbRecord.lieferscheinPrintedAt) {
-        printedAtStr = new Date(dbRecord.lieferscheinPrintedAt).toLocaleString("de-DE", {
-          day: "2-digit",
-          month: "2-digit",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit"
-        });
-      }
+      const printedAtStr = dbRecord?.lieferscheinPrintedAt
+        ? formatBerlinPrintedAt(dbRecord.lieferscheinPrintedAt)
+        : null;
 
       return {
         ...order,
