@@ -22,7 +22,7 @@ export function getCachedStorefrontConfig(shop, expectedVersion = null) {
     storefrontConfigCache.delete(canonical);
     return null;
   }
-  return structuredClone(entry.data);
+  return { ...entry.data };
 }
 
 /**

@@ -549,6 +549,77 @@ export function toPublicGroupBuying(campaigns, now = new Date()) {
     });
 }
 
+const SEARCH_RANKINGS_TTL_MS = 15 * 1000;
+const searchRankingsCaches = new WeakMap();
+
+function searchRankingsCacheFor(db) {
+  let cache = searchRankingsCaches.get(db);
+  if (!cache) {
+    cache = new Map();
+    searchRankingsCaches.set(db, cache);
+  }
+  return cache;
+}
+
+export function clearSearchRankingsCache(db = prisma, rawShop = null) {
+  if (!db || typeof db !== "object") return;
+  const cache = searchRankingsCaches.get(db);
+  if (!cache) return;
+  if (!rawShop) {
+    cache.clear();
+    return;
+  }
+  cache.delete(resolveCanonicalShop(rawShop));
+}
+
+/**
+ * Lightweight read of popular search rankings (reads only MobileStorefrontConfig.tickersJson,
+ * avoiding full banner/hot-deal/category/recipe table scans).
+ */
+export async function getSearchRankings(
+  rawShop,
+  { db = prisma, useCache = db === prisma, now = () => Date.now() } = {}
+) {
+  const shop = resolveCanonicalShop(rawShop);
+  const currentNow = now();
+  if (useCache) {
+    const cached = searchRankingsCacheFor(db).get(shop);
+    if (cached && cached.expiresAt > currentNow) {
+      return cached.value;
+    }
+  }
+
+  const shopAliases = getShopAliases(shop);
+  const row = await db.mobileStorefrontConfig.findFirst({
+    where: { shop: { in: shopAliases } },
+    orderBy: { updatedAt: "desc" },
+    select: { tickersJson: true },
+  });
+  let rawJson = row?.tickersJson;
+  if (typeof rawJson === "string") {
+    try { rawJson = JSON.parse(rawJson); } catch { rawJson = null; }
+  }
+  const rawStats =
+    rawJson?.searchKeywordStats &&
+    typeof rawJson.searchKeywordStats === "object" &&
+    !Array.isArray(rawJson.searchKeywordStats)
+      ? rawJson.searchKeywordStats
+      : {};
+  const searchRankings = buildSearchRankings(rawStats, currentNow);
+  const value = {
+    searchRankings,
+    searchKeywords: searchRankings.map((r) => r.keyword),
+  };
+
+  if (useCache) {
+    searchRankingsCacheFor(db).set(shop, {
+      value,
+      expiresAt: currentNow + SEARCH_RANKINGS_TTL_MS,
+    });
+  }
+  return value;
+}
+
 /**
  * Records a customer search keyword and increments its cumulative search count
  */
@@ -578,6 +649,7 @@ export async function recordSearchKeyword(rawShop, rawKeyword, { db = prisma, no
     const updated = await db.mobileStorefrontConfig.updateMany({where: {id: existing.id, configVersion: existing.configVersion}, data: {tickersJson: next, configVersion: newVersion}});
     if (updated.count === 1) {
       invalidateStorefrontCache(shop);
+      clearSearchRankingsCache(db, shop);
       return {recorded: true, keyword: clean, count: events.length, searchRankings, searchKeywords, configVersion: newVersion};
     }
   }

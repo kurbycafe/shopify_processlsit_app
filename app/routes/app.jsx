@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Outlet, useLoaderData, useFetcher, useRouteError, useLocation, useNavigation } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
+import { AppProvider as PolarisAppProvider } from "@shopify/polaris";
+import polarisStyles from "@shopify/polaris/build/esm/styles.css?url";
+import koTranslations from "@shopify/polaris/locales/ko.json";
 import { waitUntil } from "@vercel/functions";
 import shopify, { authenticate } from "../shopify.server";
 import { ensureRequiredWebhooksInBackground } from "../services/webhookRegistration.server.js";
@@ -11,7 +14,10 @@ import AppLoadingState from "../components/common/AppLoadingState.jsx";
 
 import operationsStyles from "../styles/operations.css?url";
 
-export const links = () => [{ rel: "stylesheet", href: operationsStyles }];
+export const links = () => [
+  { rel: "stylesheet", href: polarisStyles },
+  { rel: "stylesheet", href: operationsStyles },
+];
 
 export function shouldRevalidate({ currentUrl, nextUrl, formMethod, defaultShouldRevalidate }) {
   if (formMethod) return defaultShouldRevalidate;
@@ -24,18 +30,29 @@ export function shouldRevalidate({ currentUrl, nextUrl, formMethod, defaultShoul
 // Order webhooks deliver cancellation and return requests in real time; this
 // poll only catches what a missed webhook would otherwise lose.
 const CANCELLATION_POLL_INTERVAL_MS = 5 * 60 * 1000;
+// Delay the first fallback poll so it does not compete with initial screen loaders.
+const INITIAL_CANCELLATION_POLL_DELAY_MS = 6 * 1000;
 // Shorter waits only get the loading bar, so quick screens do not flash a spinner.
 const SCREEN_LOADING_DELAY_MS = 300;
+const OFFLINE_SESSION_CHECK_TTL_MS = 5 * 60 * 1000;
+const lastOfflineSessionCheck = new Map();
 
 export const loader = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
 
   if (session?.shop) {
-    // Keep the offline session fresh for background webhooks, without making
-    // every admin page wait for it.
-    shopify.unauthenticated.admin(session.shop).catch((offlineErr) => {
-      console.warn("[App Root] Offline session health check blip:", offlineErr?.message);
-    });
+    // Keep the offline session fresh for background webhooks at most once per 5 min per shop,
+    // without blocking admin page loaders or form-action revalidations.
+    const now = Date.now();
+    const lastChecked = lastOfflineSessionCheck.get(session.shop) || 0;
+    if (now - lastChecked >= OFFLINE_SESSION_CHECK_TTL_MS) {
+      lastOfflineSessionCheck.set(session.shop, now);
+      const offlineCheck = shopify.unauthenticated.admin(session.shop).catch((offlineErr) => {
+        lastOfflineSessionCheck.delete(session.shop);
+        console.warn("[App Root] Offline session health check blip:", offlineErr?.message);
+      });
+      if (typeof waitUntil === "function") waitUntil(offlineCheck);
+    }
 
     // Re-register any missing order/fulfillment/inventory webhook in the background.
     const appUrl = process.env.SHOPIFY_APP_URL;
@@ -85,12 +102,13 @@ export default function App() {
       lastStarted = Date.now();
       checkRef.current.load('/api/check-cancellations');
     };
-    // Keep maintenance in a separate awaited HTTP request, not the page loader.
-    poll();
+    // Defer initial maintenance check slightly so it does not compete with initial screen data.
+    const initialTimer = setTimeout(poll, INITIAL_CANCELLATION_POLL_DELAY_MS);
     const interval = setInterval(poll, CANCELLATION_POLL_INTERVAL_MS);
     document.addEventListener('visibilitychange', poll);
     window.addEventListener('online', poll);
     return () => {
+      clearTimeout(initialTimer);
       clearInterval(interval);
       document.removeEventListener('visibilitychange', poll);
       window.removeEventListener('online', poll);
@@ -110,10 +128,12 @@ export default function App() {
         <s-link href="/app/app-management">모바일 앱 관리</s-link>
         <s-link href="/app/settings">시스템 연동 설정</s-link>
       </s-app-nav>
-      <AppFeedbackProvider>
-        <NavigationFeedback />
-        <Outlet />
-      </AppFeedbackProvider>
+      <PolarisAppProvider i18n={koTranslations}>
+        <AppFeedbackProvider>
+          <NavigationFeedback />
+          <Outlet />
+        </AppFeedbackProvider>
+      </PolarisAppProvider>
     </AppProvider>
   );
 }

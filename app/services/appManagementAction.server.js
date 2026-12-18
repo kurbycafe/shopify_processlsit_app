@@ -13,6 +13,8 @@ import { authenticate } from "../shopify.server.js";
 import prisma, { ensureDatabaseSchema } from "../db.server.js";
 import { saveStorefrontConfig } from "./productTemperatures.server.js";
 import { createAppFeatureRequest } from "./appFeatureRequests.server.js";
+import { mapWithConcurrency } from "../utils/concurrency.js";
+import { executeGraphQLWithRetry } from "../utils/shopifyApi.js";
 
 // Server action of the app management screen (moved out of app.app-management.jsx).
 /* ============================================================================
@@ -33,26 +35,32 @@ export async function loadLiveVariantPrices(admin, campaigns) {
   ];
   if (!ids.length) return {};
   try {
-    const response = await admin.graphql(
-      `#graphql
+    const batches = [];
+    for (let i = 0; i < ids.length; i += 250) {
+      batches.push(ids.slice(i, i + 250));
+    }
+    const query = `#graphql
       query GroupBuyVariantPrices($ids: [ID!]!) {
         nodes(ids: $ids) { ... on ProductVariant { id price compareAtPrice } }
-      }`,
-      { variables: { ids } },
+      }`;
+    const pages = await mapWithConcurrency(batches, 3, (batch) =>
+      executeGraphQLWithRetry(admin, query, { ids: batch })
     );
-    const json = await response.json();
-    return Object.fromEntries(
-      (json?.data?.nodes || [])
-        .filter((n) => n?.id)
-        .map((n) => [
+    const entries = [];
+    for (const json of pages) {
+      for (const n of json?.data?.nodes || []) {
+        if (!n?.id) continue;
+        entries.push([
           n.id,
           {
             price: Number(n.price),
             compareAtPrice:
               n.compareAtPrice == null ? null : Number(n.compareAtPrice),
           },
-        ]),
-    );
+        ]);
+      }
+    }
+    return Object.fromEntries(entries);
   } catch (error) {
     console.error(
       "[app.app-management] Live variant price lookup failed",
@@ -92,24 +100,27 @@ async function syncHotDealPrice(admin, { productId, variantId, active, basePrice
 
 async function syncGroupBuyingDiscountCodes(admin, campaigns) {
   if (!admin?.graphql || !Array.isArray(campaigns)) return;
-  for (const campaign of campaigns) {
-    if (!campaign || campaign.isActive === false || !campaign.productId || !(Number(campaign.discountAmount) > 0)) {
-      continue;
-    }
+  const eligible = campaigns.filter(
+    (campaign) =>
+      campaign && campaign.isActive !== false && campaign.productId && Number(campaign.discountAmount) > 0
+  );
+  if (!eligible.length) return;
+
+  await mapWithConcurrency(eligible, 3, async (campaign) => {
     if (!campaign.discountCode) {
       campaign.discountCode = `GB-${String(campaign.id || "DEAL").toUpperCase().replace(/[^A-Z0-9]/g, "")}`;
     }
     try {
-      const lookupRes = await admin.graphql(
+      const lookupJson = await executeGraphQLWithRetry(
+        admin,
         `#graphql
         query FindGroupBuyCode($code: String!) {
           codeDiscountNodeByCode(code: $code) {
             id
           }
         }`,
-        { variables: { code: campaign.discountCode } },
+        { code: campaign.discountCode },
       );
-      const lookupJson = await lookupRes.json();
       const existingId = lookupJson?.data?.codeDiscountNodeByCode?.id || null;
       const basicCodeDiscount = {
         title: campaign.discountCode,
@@ -141,30 +152,32 @@ async function syncGroupBuyingDiscountCodes(admin, campaigns) {
         },
       };
       if (existingId) {
-        await admin.graphql(
+        await executeGraphQLWithRetry(
+          admin,
           `#graphql
           mutation UpdateGroupBuyDiscount($id: ID!, $basicCodeDiscount: DiscountCodeBasicInput!) {
             discountCodeBasicUpdate(id: $id, basicCodeDiscount: $basicCodeDiscount) {
               userErrors { field message }
             }
           }`,
-          { variables: { id: existingId, basicCodeDiscount } },
+          { id: existingId, basicCodeDiscount },
         );
       } else {
-        await admin.graphql(
+        await executeGraphQLWithRetry(
+          admin,
           `#graphql
           mutation CreateGroupBuyDiscount($basicCodeDiscount: DiscountCodeBasicInput!) {
             discountCodeBasicCreate(basicCodeDiscount: $basicCodeDiscount) {
               userErrors { field message }
             }
           }`,
-          { variables: { basicCodeDiscount } },
+          { basicCodeDiscount },
         );
       }
     } catch (err) {
       console.warn("[GroupBuy] Failed to sync Shopify discount code:", campaign.discountCode, err?.message);
     }
-  }
+  });
 }
 
 export async function appManagementAction({ request }) {

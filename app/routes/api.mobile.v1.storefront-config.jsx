@@ -4,14 +4,18 @@ import {
   recordSearchKeyword,
 } from "../services/mobileStorefront.server.js";
 import { customerShop } from "../services/customerApi.server.js";
+import { enforceRateLimit } from "../services/rateLimit.server.js";
+import prisma from "../db.server.js";
 import { jsonCorsHeaders } from "../utils/cors.server.js";
+
+const SEARCH_RECORD_LIMIT = 20;
 
 const STOREFRONT_CONFIG_CORS_OPTIONS = {
   methods: "GET, POST, OPTIONS",
   vary: ["If-None-Match", "X-App-Platform", "X-App-Version"],
   extra: {
     "Access-Control-Expose-Headers": "ETag, X-App-Update-Status",
-    "Cache-Control": "public, max-age=0, must-revalidate",
+    "Cache-Control": "public, max-age=0, s-maxage=15, stale-while-revalidate=60, must-revalidate",
   },
 };
 
@@ -88,6 +92,22 @@ export const action = async ({ request }) => {
   const corsHeaders = jsonCorsHeaders(request, STOREFRONT_CONFIG_CORS_OPTIONS);
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  try {
+    await enforceRateLimit({ db: prisma, request, bucket: "search-keyword", limit: SEARCH_RECORD_LIMIT });
+  } catch (error) {
+    return Response.json(
+      { success: false, error: { code: "TOO_MANY_REQUESTS", message: "Too many requests. Please try again later." } },
+      {
+        status: 429,
+        headers: {
+          ...corsHeaders,
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          "Retry-After": String(error?.retryAfter || 600),
+        },
+      }
+    );
   }
 
   try {

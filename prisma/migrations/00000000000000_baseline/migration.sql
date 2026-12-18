@@ -54,6 +54,8 @@ ALTER TABLE "session" ADD COLUMN IF NOT EXISTS "refreshToken" TEXT;
 
 ALTER TABLE "session" ADD COLUMN IF NOT EXISTS "refreshTokenExpires" TIMESTAMP(3);
 
+CREATE INDEX IF NOT EXISTS "session_shop_idx" ON "session"("shop");
+
 CREATE TABLE IF NOT EXISTS "InspectionRecord" (
   "id" TEXT NOT NULL,
   "orderId" TEXT NOT NULL,
@@ -129,11 +131,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS "InspectionRecord_orderId_key" ON "InspectionR
 
 CREATE INDEX IF NOT EXISTS "InspectionRecord_shop_idx" ON "InspectionRecord"("shop");
 
-CREATE INDEX IF NOT EXISTS "InspectionRecord_orderId_idx" ON "InspectionRecord"("orderId");
-
 CREATE INDEX IF NOT EXISTS "InspectionRecord_shop_status_idx" ON "InspectionRecord"("shop", "status");
 
 CREATE INDEX IF NOT EXISTS "InspectionRecord_shop_createdAt_idx" ON "InspectionRecord"("shop", "createdAt");
+
+CREATE INDEX IF NOT EXISTS "InspectionRecord_shop_completedAt_idx" ON "InspectionRecord"("shop", "completedAt");
 
 CREATE INDEX IF NOT EXISTS "InspectionRecord_shop_status_completedAt_idx" ON "InspectionRecord"("shop", "status", "completedAt");
 
@@ -414,8 +416,6 @@ ALTER TABLE "BackInStockSubscription" ADD COLUMN IF NOT EXISTS "createdAt" TIMES
 
 ALTER TABLE "BackInStockSubscription" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
 
-CREATE INDEX IF NOT EXISTS "BackInStockSubscription_shop_idx" ON "BackInStockSubscription"("shop");
-
 CREATE INDEX IF NOT EXISTS "BackInStockSubscription_variantId_idx" ON "BackInStockSubscription"("variantId");
 
 CREATE INDEX IF NOT EXISTS "BackInStockSubscription_status_idx" ON "BackInStockSubscription"("status");
@@ -425,8 +425,6 @@ CREATE INDEX IF NOT EXISTS "BackInStockSubscription_email_idx" ON "BackInStockSu
 CREATE INDEX IF NOT EXISTS "BackInStockSubscription_poNumber_idx" ON "BackInStockSubscription"("poNumber");
 
 CREATE INDEX IF NOT EXISTS "BackInStockSubscription_sku_idx" ON "BackInStockSubscription"("sku");
-
-CREATE INDEX IF NOT EXISTS "BackInStockSubscription_shop_variantId_status_idx" ON "BackInStockSubscription"("shop", "variantId", "status");
 
 CREATE INDEX IF NOT EXISTS "BackInStockSubscription_shop_status_createdAt_idx" ON "BackInStockSubscription"("shop", "status", "createdAt");
 

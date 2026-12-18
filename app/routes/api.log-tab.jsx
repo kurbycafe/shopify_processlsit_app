@@ -1,3 +1,4 @@
+import { waitUntil } from "@vercel/functions";
 import { authenticate } from "../shopify.server";
 import { recordTabUsage } from "../services/usageLogger.server.js";
 import { getInspectorName } from "../services/inspectorService.server.js";
@@ -28,11 +29,16 @@ export const action = async ({ request }) => {
     }
 
     if (session?.shop && path) {
-      await recordTabUsage({
+      const task = recordTabUsage({
         shop: session.shop,
         path,
         user: user || session.email || null,
-      });
+      }).catch(() => {});
+      if (typeof waitUntil === "function") {
+        waitUntil(task);
+      } else {
+        await task;
+      }
     }
 
     return Response.json(

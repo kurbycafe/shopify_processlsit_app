@@ -1,9 +1,5 @@
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, isRouteErrorResponse, useLocation, useRouteError } from "react-router";
 
-import { AppProvider } from "@shopify/polaris";
-import "@shopify/polaris/build/esm/styles.css";
-import koTranslations from "@shopify/polaris/locales/ko.json";
-
 export default function App() {
   // Staff screens are Korean; the customer invoice page is German.
   const lang = useLocation().pathname.startsWith("/customer-invoice") ? "de" : "ko";
@@ -22,10 +18,7 @@ export default function App() {
       </head>
 
       <body>
-
-        <AppProvider i18n={koTranslations}>
-          <Outlet />
-        </AppProvider>
+        <Outlet />
 
         <ScrollRestoration />
         <Scripts />

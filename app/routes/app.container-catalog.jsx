@@ -20,6 +20,8 @@ import {
 import { notifySubscribersForContainer } from "../services/subscriptionService.server.js";
 import { changeContainerStatus } from "../services/containerStatus.server.js";
 import { MissingSkuManagerCard } from "../components/MissingSkuManagerCard.jsx";
+import { mapWithConcurrency } from "../utils/concurrency.js";
+import { executeGraphQLWithRetry } from "../utils/shopifyApi.js";
 import StatusBadge from "../components/common/StatusBadge";
 import AppEmptyState from "../components/common/AppEmptyState";
 import MetricCard from "../components/common/MetricCard";
@@ -79,43 +81,42 @@ export const action = async ({ request }) => {
         return { poName, partnerId, items: [], error: "컨테이너에 포함된 상품 내역이 없습니다." };
       }
 
-      // 2. Query matching Shopify Variants in batches of 50
-      const skus = items.map((i) => i.sku).filter(Boolean);
+      // 2. Query matching Shopify Variants in batches of 50 (up to 3 concurrent requests with retry)
+      const skus = [...new Set(items.map((i) => i.sku).filter(Boolean))];
       const shopifyVariants = {};
       const chunkSize = 50;
-
+      const chunks = [];
       for (let i = 0; i < skus.length; i += chunkSize) {
-        const chunk = skus.slice(i, i + chunkSize);
-        const queryStr = chunk.map((sku) => `sku:${sku}`).join(" OR ");
+        chunks.push(skus.slice(i, i + chunkSize));
+      }
 
-        try {
-          const shopifyResponse = await admin.graphql(
-            `#graphql
-            query getShopifyVariants($query: String!) {
-              productVariants(first: 50, query: $query) {
-                nodes {
-                  id
-                  title
-                  sku
-                  price
-                  barcode
-                  image { url }
-                  product {
-                    id
-                    title
-                    handle
-                    featuredImage { url }
-                    expiryDate: metafield(namespace: "freshly", key: "expiry_date") { value }
-                    producttype: metafield(namespace: "custom", key: "producttype") { value }
-                  }
-                }
+      const VARIANT_BATCH_QUERY = `#graphql
+        query getShopifyVariants($query: String!) {
+          productVariants(first: 50, query: $query) {
+            nodes {
+              id
+              title
+              sku
+              price
+              barcode
+              image { url }
+              product {
+                id
+                title
+                handle
+                featuredImage { url }
+                expiryDate: metafield(namespace: "freshly", key: "expiry_date") { value }
+                producttype: metafield(namespace: "custom", key: "producttype") { value }
               }
-            }`,
-            { variables: { query: queryStr } }
-          );
+            }
+          }
+        }`;
 
-          const json = await shopifyResponse.json();
-          const nodes = json.data?.productVariants?.nodes || [];
+      await mapWithConcurrency(chunks, 3, async (chunk) => {
+        const queryStr = chunk.map((sku) => `sku:${sku}`).join(" OR ");
+        try {
+          const json = await executeGraphQLWithRetry(admin, VARIANT_BATCH_QUERY, { query: queryStr });
+          const nodes = json?.data?.productVariants?.nodes || [];
           nodes.forEach((node) => {
             if (node.sku) {
               shopifyVariants[node.sku] = node;
@@ -124,7 +125,7 @@ export const action = async ({ request }) => {
         } catch (graphErr) {
           console.warn("Shopify variant match batch error:", graphErr.message);
         }
-      }
+      });
 
       // 3. Combine Odoo + Shopify data
       const matchedItems = items.map((item, idx) => {

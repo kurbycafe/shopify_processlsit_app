@@ -26,7 +26,7 @@ test('dashboard starts all independent reads before awaiting any result and pres
  const range = { start: new Date('2026-09-14'), end: new Date('2026-09-15') };
  const result = getDashboardData({ shop: 'test.myshopify.com', admin: { graphql: () => work('shopify', { json: async () => ({ data: { ordersCount: { count: 7 } } }) }) },
    db: { inspectionRecord: { count: args => { assert.equal(args.where.shop, 'test.myshopify.com'); return work('count', 2); },
-     findMany: args => work('records', args.select ? [{ status: 'SUCCESS', createdAt: range.start }] : [{ id: 'recent', items: [] }]) },
+     findMany: args => work('records', args.take ? [{ id: 'recent', items: [] }] : [{ status: 'SUCCESS', createdAt: range.start }]) },
      backInStockSubscription: { count: () => work('subscriptions', 3) } },
    getUpcomingContainers: () => work('odoo', [{ id: 'incoming' }]), getTodayRange: () => range, getThisWeekRange: () => range,
    getPastDaysRange: () => [{ ...range, dateLabel: '09/14' }], getCalendarMonths: () => [] });
@@ -105,7 +105,7 @@ test('dashboard excludes uninspected PENDING rows from productivity chart and co
       inspectionRecord: {
         count: () => Promise.resolve(0),
         findMany: (args) => {
-          if (args.select) {
+          if (!args.take) {
             return Promise.resolve(mockRecords);
           }
           return Promise.resolve([]);

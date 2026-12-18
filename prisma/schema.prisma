@@ -26,6 +26,7 @@ model Session {
   refreshToken      String?
   refreshTokenExpires DateTime?
 
+  @@index([shop])
   @@map("session")
 }
 
@@ -56,9 +57,9 @@ model InspectionRecord {
   items                 InspectionItem[]
 
   @@index([shop])
-  @@index([orderId])
   @@index([shop, status])
   @@index([shop, createdAt])
+  @@index([shop, completedAt])
   @@index([shop, status, completedAt])
   @@index([shop, isLieferscheinPrinted, updatedAt])
 }
@@ -182,13 +183,11 @@ model BackInStockSubscription {
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 
-  @@index([shop])
   @@index([variantId])
   @@index([status])
   @@index([email])
   @@index([poNumber])
   @@index([sku])
-  @@index([shop, variantId, status])
   @@index([shop, status, createdAt])
   @@index([shop, variantId, email, status])
   @@index([shop, variantId, status, subscribedAt])

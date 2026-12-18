@@ -15,7 +15,9 @@ import prisma, { ensureDatabaseSchema, safeFindSubscribers } from "../db.server"
 import { getEtaBySku } from "../services/odooClient.server";
 import { notifyPendingSubscribersForVariant } from "../services/subscriptionService.server";
 import { getRestockDispatchPolicy, saveRestockDispatchPolicy } from "../services/restockDispatchPolicy.server";
+import { waitUntil } from "@vercel/functions";
 import { mapWithConcurrency } from "../utils/concurrency.js";
+import { executeGraphQLWithRetry } from "../utils/shopifyApi.js";
 import {
   normalizeHistoryScope,
   fetchVariantMetaRows,
@@ -291,7 +293,8 @@ export const loader = async ({ request }) => {
         p.variantId.startsWith("gid://") ? p.variantId : `gid://shopify/ProductVariant/${p.variantId}`
       );
 
-      const queryRes = await admin.graphql(
+      const json = await executeGraphQLWithRetry(
+        admin,
         `#graphql
         query getVariantDetails($ids: [ID!]!) {
           nodes(ids: $ids) {
@@ -312,11 +315,9 @@ export const loader = async ({ request }) => {
             }
           }
         }`,
-        { variables: { ids: gids } }
+        { ids: gids }
       );
-
-      const json = await queryRes.json();
-      if (json.data && json.data.nodes) {
+      if (json?.data && json.data.nodes) {
         const detailsMap = new Map();
         json.data.nodes.forEach((node) => {
           if (node && node.id) {
@@ -362,9 +363,9 @@ export const loader = async ({ request }) => {
           return p;
         });
 
-        // Background cache backfill to database for missing SKUs (bounded concurrency to protect DB pool)
+        // Background cache backfill to database for missing SKUs (bounded concurrency + waitUntil)
         if (missingSkuVariantUpdates.length > 0) {
-          mapWithConcurrency(missingSkuVariantUpdates, 5, ({ rawId, sku }) =>
+          const backfillTask = mapWithConcurrency(missingSkuVariantUpdates, 5, ({ rawId, sku }) =>
             prisma.backInStockSubscription.updateMany({
               where: {
                 shop,
@@ -377,6 +378,7 @@ export const loader = async ({ request }) => {
               data: { sku },
             })
           ).catch((e) => console.warn("Background SKU update error:", e.message));
+          if (typeof waitUntil === "function") waitUntil(backfillTask);
         }
       }
     } catch (e) {
@@ -393,7 +395,8 @@ export const loader = async ({ request }) => {
             )
           )
         );
-        const queryRes = await admin.graphql(
+        const json = await executeGraphQLWithRetry(
+          admin,
           `#graphql
           query getSubscriberVariantSkus($ids: [ID!]!) {
             nodes(ids: $ids) {
@@ -403,10 +406,9 @@ export const loader = async ({ request }) => {
               }
             }
           }`,
-          { variables: { ids: gids } }
+          { ids: gids }
         );
-        const json = await queryRes.json();
-        if (json.data?.nodes) {
+        if (json?.data?.nodes) {
           const skuMap = new Map();
           json.data.nodes.forEach((node) => {
             if (node?.id) {

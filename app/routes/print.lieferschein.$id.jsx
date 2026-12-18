@@ -1,3 +1,6 @@
+import { AppProvider as PolarisAppProvider } from "@shopify/polaris";
+import polarisStyles from "@shopify/polaris/build/esm/styles.css?url";
+import koTranslations from "@shopify/polaris/locales/ko.json";
 import { authenticate, unauthenticated, verifyPrintToken } from "../shopify.server";
 import prisma, { ensureDatabaseSchema } from "../db.server";
 import { handleIssueInvoiceIntent } from "../services/invoiceService.server.js";
@@ -8,6 +11,7 @@ import LieferscheinDocumentView from "../components/lieferschein/LieferscheinDoc
 import styles from "../styles/app.lieferschein.css?url";
 
 export const links = () => [
+  { rel: "stylesheet", href: polarisStyles },
   { rel: "stylesheet", href: styles },
 ];
 
@@ -113,16 +117,18 @@ export const loader = async ({ request, params }) => {
 
 export default function PrintLieferscheinDetailPage() {
   return (
-    <LieferscheinDocumentView
-      getSaveAddressAction={(order) =>
-        buildPrintSaveAddressAction(order, typeof window !== "undefined" ? window.location.href : "")
-      }
-      getIssueInvoicesAction={(orders) => {
-        if (typeof window !== "undefined") {
-          return `${window.location.pathname}${window.location.search}`;
+    <PolarisAppProvider i18n={koTranslations}>
+      <LieferscheinDocumentView
+        getSaveAddressAction={(order) =>
+          buildPrintSaveAddressAction(order, typeof window !== "undefined" ? window.location.href : "")
         }
-        return `/print/lieferschein/${orders.map((o) => toOrderParamId(o)).join(",")}`;
-      }}
-    />
+        getIssueInvoicesAction={(orders) => {
+          if (typeof window !== "undefined") {
+            return `${window.location.pathname}${window.location.search}`;
+          }
+          return `/print/lieferschein/${orders.map((o) => toOrderParamId(o)).join(",")}`;
+        }}
+      />
+    </PolarisAppProvider>
   );
 }

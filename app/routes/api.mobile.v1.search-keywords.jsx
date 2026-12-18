@@ -1,4 +1,4 @@
-import { getStorefrontConfig, recordSearchKeyword } from "../services/mobileStorefront.server.js";
+import { getSearchRankings, recordSearchKeyword } from "../services/mobileStorefront.server.js";
 import { customerShop } from "../services/customerApi.server.js";
 import { enforceRateLimit } from "../services/rateLimit.server.js";
 import prisma from "../db.server.js";
@@ -22,18 +22,23 @@ export const loader = async ({ request }) => {
 
   try {
     const shop = customerShop();
-    const config = await getStorefrontConfig(shop, { includeInactive: false, bypassCache: true, includeRecipes: false });
+    const { searchRankings, searchKeywords } = await getSearchRankings(shop);
     return Response.json(
       {
         success: true,
         data: {
           searchWindowMinutes: 60,
           minimumSearchCount: 10,
-          searchRankings: config.searchRankings || [],
-          searchKeywords: config.searchKeywords || [],
+          searchRankings,
+          searchKeywords,
         },
       },
-      { headers: corsHeaders }
+      {
+        headers: {
+          ...corsHeaders,
+          "Cache-Control": "public, max-age=15, s-maxage=15, stale-while-revalidate=30",
+        },
+      }
     );
   } catch {
     return Response.json(

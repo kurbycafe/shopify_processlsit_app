@@ -85,8 +85,30 @@ export async function getDashboardData({ admin, shop, db, getUpcomingContainers,
     where: { shop, completedAt: { not: null } },
     orderBy: { completedAt: "desc" },
     take: 6,
-    include: {
-      items: true,
+    select: {
+      id: true,
+      orderId: true,
+      orderName: true,
+      inspectorName: true,
+      status: true,
+      isLieferscheinPrinted: true,
+      isPickListPrinted: true,
+      completedAt: true,
+      updatedAt: true,
+      createdAt: true,
+      items: {
+        select: {
+          id: true,
+          productTitle: true,
+          variantTitle: true,
+          sku: true,
+          orderedQuantity: true,
+          inspectedQuantity: true,
+          issueType: true,
+          issueNote: true,
+          substitutedProductTitle: true,
+        },
+      },
     },
   });
 

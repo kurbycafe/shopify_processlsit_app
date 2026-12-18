@@ -27,12 +27,16 @@ let cachedSession = {
   uid: null,
   expiresAt: 0,
 };
+let uidInFlight = null;
 
 const MAX_CACHE_ENTRIES = 2000;
 const skuEtaCache = new Map(); // SKU -> { etaDate: string, cachedAt: number }
 const binLocationCache = new Map(); // SKU -> { bin: string, cachedAt: number }
+const poItemsCache = new Map(); // PO ref -> { items: Array, cachedAt: number }
+const poItemsInFlight = new Map();
 const ETA_CACHE_TTL_MS = 15 * 60 * 1000; // 15 Minutes
 const BIN_CACHE_TTL_MS = 30 * 60 * 1000; // 30 Minutes
+const PO_ITEMS_CACHE_TTL_MS = 3 * 60 * 1000; // 3 Minutes
 const AUTH_CACHE_TTL_MS = 30 * 60 * 1000; // 30 Minutes
 const REQUEST_TIMEOUT_MS = 7000; // 7 Seconds default
 
@@ -91,44 +95,53 @@ export async function getOdooUid() {
   if (cachedSession.uid && cachedSession.expiresAt > now) {
     return cachedSession.uid;
   }
-
-  try {
-    const res = await fetchWithTimeout(
-      config.url,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          createJsonRpcPayload("common", "login", [
-            config.db,
-            config.user,
-            config.apiKey,
-          ])
-        ),
-      },
-      5000
-    );
-
-    const json = await res.json();
-    if (json.error) {
-      console.warn("Odoo JSON-RPC Auth Warning:", json.error.message || json.error.data);
-      return null;
-    }
-
-    const uid = json.result;
-    if (uid && typeof uid === "number") {
-      cachedSession = {
-        uid,
-        expiresAt: now + AUTH_CACHE_TTL_MS,
-      };
-      return uid;
-    }
-
-    return null;
-  } catch (err) {
-    console.warn("Odoo login network/timeout warning:", err.message);
-    return null;
+  if (uidInFlight) {
+    return uidInFlight;
   }
+
+  uidInFlight = (async () => {
+    try {
+      const res = await fetchWithTimeout(
+        config.url,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            createJsonRpcPayload("common", "login", [
+              config.db,
+              config.user,
+              config.apiKey,
+            ])
+          ),
+        },
+        5000
+      );
+
+      const json = await res.json();
+      if (json.error) {
+        console.warn("Odoo JSON-RPC Auth Warning:", json.error.message || json.error.data);
+        return null;
+      }
+
+      const uid = json.result;
+      if (uid && typeof uid === "number") {
+        cachedSession = {
+          uid,
+          expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
+        };
+        return uid;
+      }
+
+      return null;
+    } catch (err) {
+      console.warn("Odoo login network/timeout warning:", err.message);
+      return null;
+    } finally {
+      uidInFlight = null;
+    }
+  })();
+
+  return uidInFlight;
 }
 
 /**
@@ -187,12 +200,20 @@ export async function getEtaBySku(sku, { strict = false } = {}) {
 // The dashboard calls this on every load; Odoo's receipt list changes slowly.
 const UPCOMING_TTL_MS = 5 * 60 * 1000;
 let upcomingCache = null;
+let upcomingInFlight = null;
 export async function getUpcomingContainers() {
   if (upcomingCache && Date.now() - upcomingCache.at < UPCOMING_TTL_MS) return upcomingCache.value;
-  const value = await readUpcomingContainers();
-  // Failures come back as []; do not keep them.
-  if (value.length) upcomingCache = { at: Date.now(), value };
-  return value;
+  if (upcomingInFlight) return upcomingInFlight;
+  upcomingInFlight = readUpcomingContainers()
+    .then((value) => {
+      // Failures come back as []; do not keep them.
+      if (value.length) upcomingCache = { at: Date.now(), value };
+      return value;
+    })
+    .finally(() => {
+      upcomingInFlight = null;
+    });
+  return upcomingInFlight;
 }
 
 async function readUpcomingContainers() {
@@ -297,70 +318,91 @@ async function readUpcomingContainers() {
  */
 export async function getContainerItemsByPo(containerRef) {
   if (!containerRef) return [];
+  const cleanRef = String(containerRef).trim();
+  if (!cleanRef) return [];
+
+  const cached = poItemsCache.get(cleanRef);
+  if (cached && Date.now() - cached.cachedAt < PO_ITEMS_CACHE_TTL_MS) {
+    return cached.items;
+  }
+  if (poItemsInFlight.has(cleanRef)) {
+    return poItemsInFlight.get(cleanRef);
+  }
+
   const config = getOdooConfig();
   if (!config.isConfigured) return [];
 
-  const uid = await getOdooUid();
-  if (!uid) return [];
+  const task = (async () => {
+    const uid = await getOdooUid();
+    if (!uid) return [];
 
-  try {
-    const cleanRef = containerRef.trim();
-    const poRes = await fetchWithTimeout(
-      config.url,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          createJsonRpcPayload("object", "execute_kw", [
-            config.db,
-            uid,
-            config.apiKey,
-            "purchase.order",
-            "search_read",
-            [[["name", "ilike", cleanRef]]],
-            { fields: ["id", "order_line"], limit: 1 },
-          ])
-        ),
-      },
-      5000
-    );
+    try {
+      const poRes = await fetchWithTimeout(
+        config.url,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            createJsonRpcPayload("object", "execute_kw", [
+              config.db,
+              uid,
+              config.apiKey,
+              "purchase.order",
+              "search_read",
+              [[["name", "ilike", cleanRef]]],
+              { fields: ["id", "order_line"], limit: 1 },
+            ])
+          ),
+        },
+        5000
+      );
 
-    const poJson = await poRes.json();
-    const po = poJson?.result?.[0];
-    if (!po || !po.order_line || po.order_line.length === 0) return [];
+      const poJson = await poRes.json();
+      const po = poJson?.result?.[0];
+      if (!po || !po.order_line || po.order_line.length === 0) return [];
 
-    const linesRes = await fetchWithTimeout(
-      config.url,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          createJsonRpcPayload("object", "execute_kw", [
-            config.db,
-            uid,
-            config.apiKey,
-            "purchase.order.line",
-            "read",
-            [po.order_line],
-            { fields: ["name", "product_qty", "price_unit", "product_id"] },
-          ])
-        ),
-      },
-      5000
-    );
+      const linesRes = await fetchWithTimeout(
+        config.url,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            createJsonRpcPayload("object", "execute_kw", [
+              config.db,
+              uid,
+              config.apiKey,
+              "purchase.order.line",
+              "read",
+              [po.order_line],
+              { fields: ["name", "product_qty", "price_unit", "product_id"] },
+            ])
+          ),
+        },
+        5000
+      );
 
-    const linesJson = await linesRes.json();
-    const lines = linesJson?.result || [];
+      const linesJson = await linesRes.json();
+      const lines = linesJson?.result || [];
 
-    return lines.map((l) => ({
-      productName: l.name ? l.name.split("\n")[0] : "알 수 없음",
-      qty: l.product_qty || 0,
-      price: l.price_unit || 0,
-    }));
-  } catch (err) {
-    console.warn(`Failed to fetch PO lines for [${containerRef}]:`, err.message);
-    return [];
-  }
+      const items = lines.map((l) => ({
+        productName: l.name ? l.name.split("\n")[0] : "알 수 없음",
+        qty: l.product_qty || 0,
+        price: l.price_unit || 0,
+      }));
+      if (items.length > 0) {
+        safeSetCache(poItemsCache, cleanRef, { items, cachedAt: Date.now() });
+      }
+      return items;
+    } catch (err) {
+      console.warn(`Failed to fetch PO lines for [${cleanRef}]:`, err.message);
+      return [];
+    }
+  })().finally(() => {
+    poItemsInFlight.delete(cleanRef);
+  });
+
+  poItemsInFlight.set(cleanRef, task);
+  return task;
 }
 
 /**
@@ -689,6 +731,8 @@ export function invalidateOdooCache(sku = null) {
   } else {
     skuEtaCache.clear();
     binLocationCache.clear();
+    poItemsCache.clear();
+    upcomingCache = null;
     cachedSession = { uid: null, expiresAt: 0 };
   }
 }

@@ -77,7 +77,32 @@ export const loader = async ({ request }) => {
         orderBy: { createdAt: "desc" },
         skip: (page - 1) * limit,
         take: limit,
-        include: { items: true },
+        select: {
+          id: true,
+          orderId: true,
+          orderName: true,
+          inspectorName: true,
+          status: true,
+          isLieferscheinPrinted: true,
+          isPickListPrinted: true,
+          completedAt: true,
+          updatedAt: true,
+          createdAt: true,
+          items: {
+            select: {
+              id: true,
+              productTitle: true,
+              variantTitle: true,
+              sku: true,
+              barcode: true,
+              orderedQuantity: true,
+              inspectedQuantity: true,
+              issueType: true,
+              issueNote: true,
+              substitutedProductTitle: true,
+            },
+          },
+        },
       }),
     ]);
 

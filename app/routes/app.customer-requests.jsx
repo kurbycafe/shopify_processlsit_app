@@ -18,8 +18,9 @@ export const loader = async ({ request }) => {
   const status = search.get("status") || "REQUESTED";
   const type = search.get("type") || null;
   try {
-    return {
-      ...(await listCustomerRequests({
+    const needTemplates = search.get("group") === "support" && !search.has("id");
+    const [listResult, templates] = await Promise.all([
+      listCustomerRequests({
         db: prisma,
         shop: session.shop,
         shopAliases: getShopAliases(session.shop),
@@ -30,10 +31,14 @@ export const loader = async ({ request }) => {
         supportOnly: search.get("group") === "support",
         requestId: search.get("id") || null,
         summary: search.get("summary") === "1" && search.get("group") === "support",
-      })),
+      }),
+      needTemplates ? getSupportTemplates({ db: prisma, shop: session.shop }) : Promise.resolve(undefined),
+    ]);
+    return {
+      ...listResult,
       status,
       type,
-      ...(search.get("group") === "support" && !search.has("id") ? { templates: await getSupportTemplates({ db: prisma, shop: session.shop }) } : {}),
+      ...(needTemplates ? { templates } : {}),
       shop: session.shop,
       error: null,
     };

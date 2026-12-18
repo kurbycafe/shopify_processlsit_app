@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { mapWithConcurrency } from "../utils/concurrency.js";
 import { dispatchGuestNotices } from "./mobileGuestPush.server.js";
 import { MobileApiError } from "./mobileApi.server.js";
 import { CATEGORY_PREFERENCE, pushKey, validCustomerId, readPushPreferences, permitsPush, inQuietHours } from "./mobilePushPolicy.server.js";
@@ -51,19 +52,21 @@ export async function customerNotificationInbox({ db, shop, customerId, request,
   const search = new URL(request.url).searchParams;
   const id = search.get("id"), cursor = search.get("cursor");
   if ([id, cursor].some(value => value && !/^[a-zA-Z0-9_-]{1,100}$/.test(value))) throw new MobileApiError(400, "INVALID_INPUT", "Invalid notification cursor.");
-  const rows = await db.customerRequest.findMany({ where: { shop, customerId, type: MESSAGE_TYPE, status: { in: ["READ", "UNREAD"] }, ...(id ? { id } : cursor ? { id: { lt: cursor } } : {}) }, orderBy: { id: "desc" }, take: 26 });
-  const unreadCount = await db.customerRequest.count({ where: { shop, customerId, type: MESSAGE_TYPE, status: "UNREAD" } });
+  const [rows, unreadCount] = await Promise.all([
+    db.customerRequest.findMany({ where: { shop, customerId, type: MESSAGE_TYPE, status: { in: ["READ", "UNREAD"] }, ...(id ? { id } : cursor ? { id: { lt: cursor } } : {}) }, orderBy: { id: "desc" }, take: 26 }),
+    db.customerRequest.count({ where: { shop, customerId, type: MESSAGE_TYPE, status: "UNREAD" } }),
+  ]);
   return { unreadCount, notifications: rows.slice(0, 25).map(row => publicNotification(row, search.get("lang"))), nextCursor: rows.length > 25 ? rows[24].id : null };
 }
 
 async function expandNotification(db, message) {
   const devices = await db.customerRequest.findMany({ where: { shop: message.shop, customerId: message.customerId, type: "PUSH_DEVICE", status: "ACTIVE" }, orderBy: { id: "asc" }, take: 101 });
   if (devices.length > 100) throw new MobileApiError(409, "DEVICE_LIMIT", "Too many active devices.");
-  for (const device of devices) {
+  await mapWithConcurrency(devices, 5, async (device) => {
     const requestKey = pushKey(message.shop, JOB_TYPE, message.id, device.id, device.payload.bindingId);
     await db.customerRequest.upsert({ where: { requestKey }, create: { shop: message.shop, customerId: message.customerId, type: JOB_TYPE, requestKey, status: "QUEUED",
       payload: { notificationId: message.id, deviceId: device.id, binding: device.payload.bindingId, category: message.payload.category, attempts: 0, availableAt: new Date(0).toISOString() } }, update: {} });
-  }
+  });
   await db.customerRequest.updateMany({ where: { id: message.id, shop: message.shop, updatedAt: message.updatedAt }, data: { payload: { ...message.payload, expanded: true } } });
 }
 
@@ -130,8 +133,11 @@ export async function dispatchMobileNotifications({
     const attempts = (job.payload.attempts || 0) + 1;
     try {
       // Re-check revocation immediately before provider handoff.
-      const live = await db.customerRequest.findFirst({ where: { id: device.id, shop, customerId: job.customerId, status: "ACTIVE", payload: { path: ["bindingId"], equals: job.payload.binding } } });
-      if (!live || !permitsPush(await readPushPreferences(db, shop, job.customerId), message.payload.category)) { await finish("SKIPPED", { attempts }); return; }
+      const [live, livePreferences] = await Promise.all([
+        db.customerRequest.findFirst({ where: { id: device.id, shop, customerId: job.customerId, status: "ACTIVE", payload: { path: ["bindingId"], equals: job.payload.binding } } }),
+        readPushPreferences(db, shop, job.customerId),
+      ]);
+      if (!live || !permitsPush(livePreferences, message.payload.category)) { await finish("SKIPPED", { attempts }); return; }
       if (message.payload.eventKey?.startsWith('inspection:')) {
         const parts = message.payload.eventKey.split(':');
         const active = parts.length === 3 && await db.customerRequest.findFirst({ where: { id: parts[1], shop, type: 'INSPECTION_PUSH_OUTBOX', status: 'QUEUED', payload: { path: ['eventId'], equals: parts[2] } } });

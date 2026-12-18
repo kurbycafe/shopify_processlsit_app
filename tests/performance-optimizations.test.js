@@ -226,7 +226,7 @@ test("getDashboardData single-pass chart aggregation tallies all inspection stat
     db: {
       inspectionRecord: {
         count: async () => 0,
-        findMany: async (args) => (args.select ? mockRecords : []),
+        findMany: async (args) => (args.take ? [] : mockRecords),
       },
       backInStockSubscription: { count: async () => 0 },
     },
@@ -279,4 +279,67 @@ test("fetchCalculatedTaxRates reuses prefetchedOrders without re-querying recent
 
   assert.equal(graphqlCalls, 0);
   assert.equal(result.taxRateMap.get("v1"), 7);
+});
+
+test("getSearchRankings queries only mobileStorefrontConfig.tickersJson, caches, and clears on write", async () => {
+  const { getSearchRankings, clearSearchRankingsCache } = await import("../app/services/mobileStorefront.server.js");
+  let reads = 0;
+  let lastSelect = null;
+  const nowTs = Date.parse("2026-12-18T01:00:00Z");
+  const events = Array.from({ length: 12 }, (_, i) => nowTs - i * 1000);
+  const db = {
+    mobileStorefrontConfig: {
+      findFirst: async (args) => {
+        reads += 1;
+        lastSelect = args.select;
+        return { tickersJson: { searchKeywordStats: { kimchi: { keyword: "김치", events } } } };
+      },
+    },
+  };
+
+  const first = await getSearchRankings("dawayo.myshopify.com", { db, useCache: true, now: () => nowTs });
+  const second = await getSearchRankings("dawayo.de", { db, useCache: true, now: () => nowTs + 1000 });
+  assert.equal(reads, 1, "canonical alias shares short-lived search rankings cache");
+  assert.deepEqual(lastSelect, { tickersJson: true });
+  assert.equal(first.searchRankings[0].keyword, "김치");
+  assert.deepEqual(second, first);
+
+  clearSearchRankingsCache(db, "dawayo.de");
+  await getSearchRankings("dawayo.de", { db, useCache: true, now: () => nowTs + 2000 });
+  assert.equal(reads, 2);
+});
+
+test("Polaris CSS is scoped to admin/print routes and excluded from root.jsx", async () => {
+  const rootSrc = await fs.readFile(new URL("../app/root.jsx", import.meta.url), "utf8");
+  const appSrc = await fs.readFile(new URL("../app/routes/app.jsx", import.meta.url), "utf8");
+  const printSrc = await fs.readFile(new URL("../app/routes/print.lieferschein.$id.jsx", import.meta.url), "utf8");
+  assert.doesNotMatch(rootSrc, /@shopify\/polaris/);
+  assert.match(appSrc, /@shopify\/polaris\/build\/esm\/styles\.css\?url/);
+  assert.match(printSrc, /@shopify\/polaris\/build\/esm\/styles\.css\?url/);
+});
+
+test("dashboard recentLogs query selects display fields only and excludes heavy invoiceSnapshot", async () => {
+  let recentSelect = null;
+  const range = { start: new Date("2026-12-17T00:00:00Z"), end: new Date("2026-12-17T23:59:59Z") };
+  await getDashboardData({
+    shop: "one.myshopify.com",
+    admin: { graphql: async () => Response.json({ data: { ordersCount: { count: 0 } } }) },
+    db: {
+      inspectionRecord: {
+        count: async () => 0,
+        findMany: async (args) => {
+          if (args.take === 6) recentSelect = args.select;
+          return [];
+        },
+      },
+      backInStockSubscription: { count: async () => 0 },
+    },
+    getUpcomingContainers: async () => [],
+    getTodayRange: () => range,
+    getThisWeekRange: () => range,
+    getPastDaysRange: () => [{ ...range, dateLabel: "12/17" }],
+    getCalendarMonths: () => [],
+  });
+  assert.ok(recentSelect && recentSelect.orderName === true && recentSelect.items?.select);
+  assert.equal(recentSelect.invoiceSnapshot, undefined);
 });
