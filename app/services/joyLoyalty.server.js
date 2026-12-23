@@ -115,40 +115,38 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
         return { points, verified: true, source: "JOY", checkedAt: new Date().toISOString(), joyQrCode, tier };
       } catch { throw unavailable(); }
     },
-    async redeemHeadless({ shop, request, programId, points, operationId }) {
-      assertShop(shop);
-      const shopifyToken = /^Bearer ([^\s]{1,8192})$/i.exec(request?.headers.get("authorization") || "")?.[1];
-      if (!shopifyToken) throw new MobileApiError(401, "UNAUTHORIZED", "다시 로그인해주세요.");
-      let auth, minted;
-      try {
-        auth = await fetcher("https://api.joy.so/app/api/v1/headless/auth/token", {
-          method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ grant_type: "shopify_customer_token", shopDomain: env.JOY_SHOP_DOMAIN || "41vgwz-cp.myshopify.com", shopifyToken }),
-        });
-        minted = await auth.json();
-      } catch { throw new MobileApiError(503, "REDEEM_AUTH_UNAVAILABLE", "보상 연결을 확인하지 못했습니다. 다시 시도해주세요."); }
-      if (!auth.ok || minted.success !== true || typeof minted.data?.token !== "string")
-        throw new MobileApiError(503, "REDEEM_AUTH_UNAVAILABLE", "보상 연결을 확인하지 못했습니다. 다시 시도해주세요.");
-      let response, result;
-      try {
-        response = await fetcher("https://api.joy.so/app/api/v1/headless/customer/redeem", {
-          method: "POST", redirect: "error", signal: AbortSignal.timeout(12000),
-          headers: { Authorization: `Bearer ${minted.data.token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ programId, points, idempotencyKey: operationId }),
-        });
-        result = await response.json();
-      } catch { throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요."); }
-      if (!response.ok || result?.success !== true) {
-        if (response.status === 409 || response.status === 429 || response.status >= 500)
-          throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요.");
+    // Points -> coupon through the REST API (app + secret key). The Joy Headless API
+    // (customer token) needs Joy's Ultimate plan, so it is not used.
+    async redeemHeadless({ shop, customerId, programId, points }) {
+      await customer(shop, customerId);
+      const id = customerId.split("/").pop();
+      const programs = await this.redemptionPrograms({ shop, customerId });
+      const program = programs.find(p => p.id === programId);
+      if (!program?.spendPoint || points % program.spendPoint !== 0)
         throw new MobileApiError(400, "REDEEM_REJECTED", "포인트 교환이 승인되지 않았습니다. 잔액과 보상 조건을 확인해주세요.");
-      }
-      const data = result.data;
-      if (!data || typeof data.id !== "string" || typeof data.couponCode !== "string" ||
-          !Number.isFinite(data.pointsSpent) || data.pointsSpent !== points)
+      const startedAt = Date.now();
+      let result;
+      try {
+        result = await call("/programs/redemption/redeem", { programId, shopifyCustomerId: id, quantity: points / program.spendPoint });
+      } catch (error) {
+        if (error instanceof JoyRequestError && error.definitive)
+          throw new MobileApiError(400, "REDEEM_REJECTED", "포인트 교환이 승인되지 않았습니다. 잔액과 보상 조건을 확인해주세요.");
         throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요.");
-      return { id: data.id, couponCode: data.couponCode, pointsSpent: data.pointsSpent };
+      }
+      const data = result.data || {};
+      let code = [data.couponCode, data.code, data.discountCode, data.discount?.code, data.reward?.couponCode]
+        .find(value => typeof value === "string" && value.length > 0);
+      let rewardId = typeof data.id === "string" ? data.id : typeof data.reward?.id === "string" ? data.reward.id : null;
+      if (!code) {
+        // Some responses carry no code: take the newest reward made for this customer since the request started.
+        const latest = await call(`/rewards?${new URLSearchParams({ shopifyCustomerId: id, limit: "5" })}`).catch(() => null);
+        const row = (Array.isArray(latest?.data) ? latest.data : []).find(item =>
+          String(item.shopifyCustomerId) === id && typeof item.couponCode === "string" &&
+          (!item.createdAt || Date.parse(item.createdAt) >= startedAt - 60000));
+        code = row?.couponCode; rewardId = rewardId || row?.id || null;
+      }
+      if (!code) throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요.");
+      return { id: rewardId || code, couponCode: code.slice(0, 200), pointsSpent: points };
     },
     async redemptionPrograms({ shop, customerId, context }) {
       await customer(shop, customerId, context);

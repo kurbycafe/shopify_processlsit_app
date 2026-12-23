@@ -190,17 +190,34 @@ test('redemption retries preserve operation identity and cannot double spend or 
  assert.equal((await customerLoyalty(args)).redemption.id,'r1');assert.equal(calls,2);
  await assert.rejects(customerLoyalty({...args,input:{...args.input,points:300}}),{status:409});
 });
-test('headless redemption mints a customer token and uses the same idempotency key', async () => {
- const operationId='12345678-1234-4234-8234-123456789abc';let step=0;
- const loyalty=createJoyLoyalty({env,fetcher:async(url,options)=>{step++;const body=JSON.parse(options.body);
-  if(url.endsWith('/auth/token')){assert.equal(body.shopifyToken,'shopify-customer-token');return ok({token:'headless-token'});}
-  assert.equal(options.headers.Authorization,'Bearer headless-token');assert.deepEqual(body,{programId:'p1',points:200,idempotencyKey:operationId});return ok({id:'reward',couponCode:'JOYCODE',pointsSpent:200});
- }});
- assert.deepEqual(await loyalty.redeemHeadless({shop,request,programId:'p1',points:200,operationId}),{id:'reward',couponCode:'JOYCODE',pointsSpent:200});assert.equal(step,2);
+function joyRouter(redeem, rewards = []) {
+ return async (url, options = {}) => {
+  const path = url.replace('https://dev-api.joy.so/rest_api/v2', '');
+  if (path === '/whoami') return ok({ id: 'joy-shop', isInstalled: true });
+  if (path.startsWith('/customers/external/')) return ok({ shopifyCustomerId: 42, point: 1000 });
+  if (path.startsWith('/programs/redemption?')) return ok([{ id: 'p1', title: '€1 off', event: 'amount_discount', redeemType: 'dynamic', spendPoint: 100, earnAmount: 1, status: true, showLoyaltyPage: true }]);
+  if (path === '/programs/redemption/redeem') return redeem(JSON.parse(options.body));
+  if (path.startsWith('/rewards?')) return ok(rewards);
+  throw new Error('unexpected ' + path);
+ };
+}
+test('redemption uses the Joy REST API with the points turned into a quantity', async () => {
+ let sent;
+ const loyalty = createJoyLoyalty({ env, fetcher: joyRouter(body => { sent = body; return ok({ id: 'reward', couponCode: 'JOYCODE' }); }) });
+ assert.deepEqual(await loyalty.redeemHeadless({ shop, customerId, request, programId: 'p1', points: 200, operationId: '12345678-1234-4234-8234-123456789abc' }), { id: 'reward', couponCode: 'JOYCODE', pointsSpent: 200 });
+ assert.deepEqual(sent, { programId: 'p1', shopifyCustomerId: '42', quantity: 2 });
 });
-test('uncertain headless redemption never reports success', async()=>{
- const loyalty=createJoyLoyalty({env,fetcher:async url=>url.endsWith('/auth/token')?ok({token:'headless-token'}):Promise.reject(Error('timeout'))});
- await assert.rejects(loyalty.redeemHeadless({shop,request,programId:'p1',points:100,operationId:'12345678-1234-4234-8234-123456789abc'}),{code:'REDEEM_UNKNOWN'});
+test('redemption without a code in the answer takes the newest reward', async () => {
+ const loyalty = createJoyLoyalty({ env, fetcher: joyRouter(() => ok({ success: true }), [{ id: 'rw', couponCode: 'JOY-NEW', shopifyCustomerId: 42, createdAt: new Date().toISOString() }]) });
+ assert.equal((await loyalty.redeemHeadless({ shop, customerId, programId: 'p1', points: 100 })).couponCode, 'JOY-NEW');
+});
+test('uncertain redemption never reports success', async () => {
+ const loyalty = createJoyLoyalty({ env, fetcher: joyRouter(() => Promise.reject(Error('timeout'))) });
+ await assert.rejects(loyalty.redeemHeadless({ shop, customerId, request, programId: 'p1', points: 100, operationId: '12345678-1234-4234-8234-123456789abc' }), { code: 'REDEEM_UNKNOWN' });
+});
+test('redemption with points that do not fit the program is rejected', async () => {
+ const loyalty = createJoyLoyalty({ env, fetcher: joyRouter(() => ok({ couponCode: 'X' })) });
+ await assert.rejects(loyalty.redeemHeadless({ shop, customerId, programId: 'p1', points: 150 }), { code: 'REDEEM_REJECTED' });
 });
 
 test('lookup-only redemption never creates or sends a redemption', async () => {
