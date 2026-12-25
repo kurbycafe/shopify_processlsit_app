@@ -2,6 +2,7 @@ import { pushKey } from "./mobilePushPolicy.server.js";
 import {
   escapeHtml,
   getAdminAlertRecipients,
+  getSupportInboxRecipients,
   isEmailServiceConfigured,
   sendAdminOperationAlertEmail,
 } from "../utils/emailService.js";
@@ -241,6 +242,29 @@ function describeUrgentCustomerRequest(type, payload = {}) {
   return { urgent: false };
 }
 
+// Every request type the support inbox hears about: urgent ones plus ordinary inquiries and B2B.
+function describeCustomerRequest(type, payload = {}) {
+  const urgent = describeUrgentCustomerRequest(type, payload);
+  if (urgent.urgent) return urgent;
+  if (type === "B2B") {
+    return {
+      urgent: false,
+      categoryLabel: "B2B / 도매 문의",
+      shortLabel: "B2B 문의",
+      bannerText: "모바일 앱에서 새 B2B / 도매 문의가 접수되었습니다. 회신 이메일로 답변해 주세요.",
+    };
+  }
+  if (type === "SUPPORT") {
+    return {
+      urgent: false,
+      categoryLabel: "1:1 문의",
+      shortLabel: "1:1 문의",
+      bannerText: "모바일 앱에서 새 1:1 문의가 접수되었습니다. 앱 관리자 상담함에서 답변해 주세요.",
+    };
+  }
+  return { urgent: false };
+}
+
 /**
  * Builds subject and HTML body for a new urgent customer request admin alert.
  */
@@ -251,7 +275,7 @@ export function buildCustomerRequestAlertEmail({
   recipients = getAdminAlertRecipients(),
 }) {
   const p = payload && typeof payload === "object" ? payload : (record?.payload || {});
-  const info = describeUrgentCustomerRequest(record?.type, p);
+  const info = describeCustomerRequest(record?.type, p);
   const rawOrderId = p.orderId || record?.orderId || "";
   const orderName = p.orderName || (rawOrderId ? String(rawOrderId).split("/").pop() : "");
   const orderDisplay = p.orderName || rawOrderId || "미지정";
@@ -259,16 +283,21 @@ export function buildCustomerRequestAlertEmail({
   const productDisplay = p.productName || p.productTitle || "";
   const photoCount = Number(p.photoCount) || (Array.isArray(p.photos) ? p.photos.length : 0);
 
-  const subject = `[Dawayo CS 알림] ${info.shortLabel} 접수${orderDisplay !== "미지정" ? ` (${orderDisplay})` : ""}`;
+  const shortLabel = info.shortLabel || "고객 문의";
+  const subject = `[Dawayo CS 알림] ${shortLabel} 접수${orderDisplay !== "미지정" ? ` (${orderDisplay})` : ""}`;
   const htmlContent = buildAdminOperationEmailHtml({
-    heading: `[Dawayo] 새 ${info.shortLabel} 접수 알림`,
-    bannerTitle: "신속 확인 요청",
+    heading: `[Dawayo] 새 ${shortLabel} 접수 알림`,
+    bannerTitle: info.urgent ? "신속 확인 요청" : "새 문의",
     bannerText: info.bannerText,
     rows: [
-      ["접수 유형", info.categoryLabel],
+      ["접수 유형", info.categoryLabel || shortLabel],
       ["주문번호", orderDisplay],
       ["접수 일시", `${formatBerlinTime(record?.createdAt)} (독일 시간)`],
       ["대상 상품", productDisplay],
+      ["회사명", p.companyName],
+      ["담당자", p.contactName],
+      ["전화번호", p.phone],
+      ["VAT 번호", p.vatId],
       ["고객 이메일", p.email || "-"],
       ["고객 ID", record?.customerId || "비로그인"],
       ["접수 ID", record?.id || "-"],
@@ -328,6 +357,58 @@ export async function notifyAdminOfCustomerRequest({
     console.warn("[AdminAlert] Failed to dispatch customer request email:", err?.message || err);
     return { sent: false, error: err?.message || "SEND_FAILED" };
   }
+}
+
+/**
+ * Sends every new customer request (1:1 문의, claim, return, order change, B2B) to the support
+ * inbox (service@dawayo.de), and urgent ones also to the admin alert recipients.
+ * One optimistic updatedAt claim on the request guards both mails, so retries never double-send.
+ */
+export async function notifyCustomerRequest({
+  db,
+  shop,
+  record,
+  payload,
+  sendEmail = sendAdminOperationAlertEmail,
+  isConfigured = isEmailServiceConfigured,
+  now = () => new Date(),
+  supportRecipients = getSupportInboxRecipients(),
+  adminRecipients = getAdminAlertRecipients(),
+}) {
+  if (!record?.id || !shop) return { sent: false, reason: "MISSING_RECORD" };
+  const p = payload && typeof payload === "object" ? payload : (record.payload || {});
+  if (!describeCustomerRequest(record.type, p).categoryLabel) return { sent: false, reason: "UNSUPPORTED_TYPE" };
+  if (!isConfigured()) return { sent: false, reason: "NOT_CONFIGURED" };
+  if (record?.payload?.requestMailSentAt || record?.payload?.adminAlertSentAt) return { sent: false, reason: "ALREADY_ALERTED" };
+
+  if (typeof db?.customerRequest?.updateMany === "function" && record.updatedAt) {
+    const claimedAt = now().toISOString();
+    const basePayload =
+      record.payload && typeof record.payload === "object" && !Array.isArray(record.payload)
+        ? record.payload
+        : p;
+    const claim = await db.customerRequest.updateMany({
+      where: { id: record.id, shop, updatedAt: record.updatedAt },
+      data: { payload: { ...basePayload, requestMailSentAt: claimedAt } },
+    });
+    if (claim.count !== 1) return { sent: false, reason: "ALREADY_CLAIMED" };
+  }
+
+  const urgent = describeUrgentCustomerRequest(record.type, p).urgent;
+  const groups = [supportRecipients];
+  const extraAdmins = urgent ? adminRecipients.filter((email) => !supportRecipients.includes(email)) : [];
+  if (extraAdmins.length) groups.push(extraAdmins);
+  const sentTo = [];
+  for (const recipients of groups) {
+    try {
+      const { subject, htmlContent } = buildCustomerRequestAlertEmail({ record, payload: p, shop, recipients });
+      await sendEmail({ subject, htmlContent, recipients });
+      sentTo.push(...recipients);
+    } catch (err) {
+      console.warn("[SupportInbox] Failed to send customer request email:", err?.message || err);
+    }
+  }
+  return { sent: sentTo.length > 0, type: record.type, recipients: sentTo };
 }
 
 /**
