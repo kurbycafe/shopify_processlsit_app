@@ -72,9 +72,29 @@ export async function customerLoyalty({ db, loyalty, shop, request, customerId, 
       if (input.lookupOnly === true) throw new MobileApiError(409, "REDEEM_PENDING", "교환 내역을 확인하거나 고객센터에 문의해주세요.");
       if (Date.now() - new Date(record.createdAt).getTime() >= 23 * 60 * 60 * 1000)
         throw new MobileApiError(409, "REDEEM_EXPIRED", "교환 내역을 확인하거나 고객센터에 문의해주세요.");
-      const redemption = await loyalty.redeemHeadless({ shop, customerId, request, programId, points, operationId });
-      await db.customerRequest.updateMany({ where, data: { status: "COMPLETED", payload: { ...record.payload, redemption } } });
-      return { redemption };
+      const complete = async redemption => {
+        await db.customerRequest.updateMany({ where, data: { status: "COMPLETED", payload: { ...record.payload, redemption } } });
+        return { redemption };
+      };
+      // Joy's REST redeem has no idempotency key: send each operation once. A retry only looks for the coupon.
+      const claim = await db.customerRequest.updateMany({ where: { ...where, status: "PENDING" }, data: { status: "SENDING" } });
+      if (claim.count !== 1) {
+        const others = await db.customerRequest.findMany({ where: { shop, customerId, type: "LOYALTY_REDEMPTION" }, orderBy: { createdAt: "desc" }, take: 100 });
+        const usedCodes = others.map(row => row.payload?.redemption?.couponCode).filter(Boolean);
+        const found = await loyalty.findRedemption({ shop, customerId, programId, points, since: record.createdAt, usedCodes });
+        if (found) return complete(found);
+        throw new MobileApiError(409, "REDEEM_PENDING", "교환 내역을 확인하거나 고객센터에 문의해주세요.");
+      }
+      let redemption;
+      try {
+        redemption = await loyalty.redeemHeadless({ shop, customerId, request, programId, points, operationId });
+      } catch (error) {
+        // Only a definite "not sent" or "rejected" may be sent again; anything unclear stays SENDING.
+        if (error?.redeemNotSent === true)
+          await db.customerRequest.updateMany({ where: { ...where, status: "SENDING" }, data: { status: "PENDING" } });
+        throw error;
+      }
+      return complete(redemption);
     }
     if (input.reviewId !== undefined) {
       if (typeof input.reviewId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.reviewId)) throw new MobileApiError(400, "INVALID_INPUT", "Invalid review receipt.");
