@@ -136,7 +136,9 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
       const startedAt = Date.now();
       let result;
       try {
-        result = await call("/programs/redemption/redeem", { programId, shopifyCustomerId: id, quantity: points / program.spendPoint });
+        // "dynamic" programs need the points to spend. Without redeemPoint Joy answers invalid_redeem_point,
+        // and quantity is left out so that it can never multiply the points.
+        result = await call("/programs/redemption/redeem", { programId, shopifyCustomerId: id, redeemPoint: points });
       } catch (error) {
         if (error instanceof JoyRequestError && error.definitive)
           throw rejected();

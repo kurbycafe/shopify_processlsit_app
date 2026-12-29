@@ -204,11 +204,11 @@ function joyRouter(redeem, rewards = []) {
   throw new Error('unexpected ' + path);
  };
 }
-test('redemption uses the Joy REST API with the points turned into a quantity', async () => {
+test('redemption sends the Joy REST API the points to spend and no quantity', async () => {
  let sent;
  const loyalty = createJoyLoyalty({ env, fetcher: joyRouter(body => { sent = body; return ok({ id: 'reward', couponCode: 'JOYCODE' }); }) });
  assert.deepEqual(await loyalty.redeemHeadless({ shop, customerId, request, programId: 'p1', points: 200, operationId: '12345678-1234-4234-8234-123456789abc' }), { id: 'reward', couponCode: 'JOYCODE', pointsSpent: 200 });
- assert.deepEqual(sent, { programId: 'p1', shopifyCustomerId: '42', quantity: 2 });
+ assert.deepEqual(sent, { programId: 'p1', shopifyCustomerId: '42', redeemPoint: 200 });
 });
 test('redemption without a code in the answer takes the newest reward', async () => {
  const loyalty = createJoyLoyalty({ env, fetcher: joyRouter(() => ok({ success: true }), [{ id: 'rw', couponCode: 'JOY-NEW', shopifyCustomerId: 42, createdAt: new Date().toISOString() }]) });
