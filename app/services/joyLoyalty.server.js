@@ -117,20 +117,24 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
     },
     // Points -> coupon through the REST API (app + secret key). The Joy Headless API
     // (customer token) needs Joy's Ultimate plan, so it is not used.
+    // Errors marked redeemNotSent took no points, so the same operation may be tried again.
     async redeemHeadless({ shop, customerId, programId, points }) {
-      await customer(shop, customerId);
+      const rejected = () => Object.assign(new MobileApiError(400, "REDEEM_REJECTED", "포인트 교환이 승인되지 않았습니다. 잔액과 보상 조건을 확인해주세요."), { redeemNotSent: true });
       const id = customerId.split("/").pop();
-      const programs = await this.redemptionPrograms({ shop, customerId });
+      let programs;
+      try {
+        await customer(shop, customerId);
+        programs = await this.redemptionPrograms({ shop, customerId });
+      } catch { throw Object.assign(unavailable(), { redeemNotSent: true }); }
       const program = programs.find(p => p.id === programId);
-      if (!program?.spendPoint || points % program.spendPoint !== 0)
-        throw new MobileApiError(400, "REDEEM_REJECTED", "포인트 교환이 승인되지 않았습니다. 잔액과 보상 조건을 확인해주세요.");
+      if (!program?.spendPoint || points % program.spendPoint !== 0) throw rejected();
       const startedAt = Date.now();
       let result;
       try {
         result = await call("/programs/redemption/redeem", { programId, shopifyCustomerId: id, quantity: points / program.spendPoint });
       } catch (error) {
         if (error instanceof JoyRequestError && error.definitive)
-          throw new MobileApiError(400, "REDEEM_REJECTED", "포인트 교환이 승인되지 않았습니다. 잔액과 보상 조건을 확인해주세요.");
+          throw rejected();
         throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요.");
       }
       const data = result.data || {};
@@ -147,6 +151,21 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
       }
       if (!code) throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요.");
       return { id: rewardId || code, couponCode: code.slice(0, 200), pointsSpent: points };
+    },
+    // The coupon of an operation whose answer was lost. Read-only: never spends points.
+    // Two or more candidates are not guessed between.
+    async findRedemption({ shop, customerId, programId, points, since, usedCodes = [] }) {
+      await customer(shop, customerId);
+      const id = customerId.split("/").pop();
+      const latest = await call(`/rewards?${new URLSearchParams({ shopifyCustomerId: id, limit: "50" })}`)
+        .catch(() => { throw new MobileApiError(503, "REDEEM_UNKNOWN", "교환 결과를 확인하고 있습니다. 같은 요청으로 다시 확인해주세요."); });
+      const from = new Date(since).getTime() - 5000;
+      const rows = (Array.isArray(latest.data) ? latest.data : []).filter(item =>
+        String(item.shopifyCustomerId) === id && typeof item.couponCode === "string" && item.couponCode &&
+        Date.parse(item.createdAt) >= from && !usedCodes.includes(item.couponCode.slice(0, 200)) &&
+        (item.programId == null || item.programId === programId));
+      if (rows.length !== 1) return null;
+      return { id: typeof rows[0].id === "string" ? rows[0].id : rows[0].couponCode, couponCode: rows[0].couponCode.slice(0, 200), pointsSpent: points };
     },
     async redemptionPrograms({ shop, customerId, context }) {
       await customer(shop, customerId, context);

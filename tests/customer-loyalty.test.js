@@ -183,11 +183,14 @@ test('Joy programs and coupons are scoped to the authenticated customer and filt
 test('redemption retries preserve operation identity and cannot double spend or change amounts', async () => {
  const {db}=memory(),loyalty=provider();let calls=0,programReads=0;const operationId='12345678-1234-4234-8234-123456789abc';
  loyalty.redemptionPrograms=async()=>{programReads++;return programReads===1?[{id:'program1',event:'amount_discount',redeemType:'dynamic',spendPoint:100}]:[];};
- loyalty.redeemHeadless=async args=>{calls++;assert.equal(args.operationId,operationId);assert.equal(args.points,200);if(calls===1)throw new Error('response interrupted');return {id:'r1',couponCode:'CODE',pointsSpent:200};};
+ loyalty.redeemHeadless=async args=>{calls++;assert.equal(args.operationId,operationId);assert.equal(args.points,200);throw new Error('response interrupted');};
+ let coupon=null;loyalty.findRedemption=async()=>coupon;
  const args={db,loyalty,shop,customerId,request,input:{action:'redeem',programId:'program1',points:200,operationId}};
  await assert.rejects(customerLoyalty(args));
+ await assert.rejects(customerLoyalty(args),{code:'REDEEM_PENDING'});
+ coupon={id:'r1',couponCode:'CODE',pointsSpent:200};
  const result=await customerLoyalty(args);assert.equal(result.redemption.couponCode,'CODE');assert.equal(programReads,1);
- assert.equal((await customerLoyalty(args)).redemption.id,'r1');assert.equal(calls,2);
+ assert.equal((await customerLoyalty(args)).redemption.id,'r1');assert.equal(calls,1);
  await assert.rejects(customerLoyalty({...args,input:{...args.input,points:300}}),{status:409});
 });
 function joyRouter(redeem, rewards = []) {
@@ -229,12 +232,12 @@ test('lookup-only redemption never creates or sends a redemption', async () => {
 test('lookup-only returns a completed redemption and never resends a pending one', async () => {
  const {db}=memory(),loyalty=provider();let calls=0;const operationId='12345678-1234-4234-8234-123456789abc';
  loyalty.redemptionPrograms=async()=>[{id:'p1',event:'amount_discount',redeemType:'dynamic',spendPoint:100}];
- loyalty.redeemHeadless=async()=>{calls++;if(calls===1)throw Error('timeout');return {id:'reward',couponCode:'CODE',pointsSpent:100};};
+ loyalty.redeemHeadless=async()=>{calls++;throw Error('timeout');};loyalty.findRedemption=async()=>({id:'reward',couponCode:'CODE',pointsSpent:100});
  const input={action:'redeem',programId:'p1',points:100,operationId},args={db,loyalty,shop,customerId,request,input};
  await assert.rejects(customerLoyalty(args));
  await assert.rejects(customerLoyalty({...args,input:{...input,lookupOnly:true}}),{code:'REDEEM_PENDING'});assert.equal(calls,1);
- await customerLoyalty(args);assert.equal(calls,2);
- const result=await customerLoyalty({...args,input:{...input,lookupOnly:true}});assert.equal(result.redemption.id,'reward');assert.equal(calls,2);
+ await customerLoyalty(args);assert.equal(calls,1);
+ const result=await customerLoyalty({...args,input:{...input,lookupOnly:true}});assert.equal(result.redemption.id,'reward');assert.equal(calls,1);
 });
 
 test('one loyalty request shares Joy identity verification without caching between customers or requests', async () => {
@@ -266,4 +269,34 @@ test('coupon cursor endpoint rejects malformed cursors and preserves customer id
  const {db}=memory(),loyalty=provider();loyalty.customerRewards=async args=>({items:[],nextCursor:null,owner:args.customerId});
  const response=await customerLoyalty({db,loyalty,shop,customerId,request:new Request(request.url+'?rewardsCursor=abc')});assert.equal(response.joyRewards.owner,customerId);
  await assert.rejects(customerLoyalty({db,loyalty,shop,customerId,request:new Request(request.url+'?rewardsCursor=bad%20cursor')}),{status:400});
+});
+
+test('a lost Joy answer never spends points twice and the retry returns the same coupon', async () => {
+ const {db}=memory();let sent=0;const rewards=[];
+ const loyalty=createJoyLoyalty({env,fetcher:joyRouter(()=>{sent++;rewards.push({id:'rw1',couponCode:'JOY-1',shopifyCustomerId:42,createdAt:new Date().toISOString()});return Promise.reject(Error('timeout'));},rewards)});
+ const args={db,loyalty,shop,customerId,request,input:{action:'redeem',programId:'p1',points:100,operationId:'12345678-1234-4234-8234-123456789abc'}};
+ await assert.rejects(customerLoyalty(args),{code:'REDEEM_UNKNOWN'});
+ assert.equal((await customerLoyalty(args)).redemption.couponCode,'JOY-1');
+ assert.equal((await customerLoyalty(args)).redemption.couponCode,'JOY-1');assert.equal(sent,1);
+});
+test('two taps at once send one redemption', async () => {
+ const {db}=memory();let sent=0;
+ const loyalty=createJoyLoyalty({env,fetcher:joyRouter(()=>{sent++;return ok({id:'rw',couponCode:'ONCE'});})});
+ const args={db,loyalty,shop,customerId,request,input:{action:'redeem',programId:'p1',points:100,operationId:'12345678-1234-4234-8234-123456789abc'}};
+ await Promise.allSettled([customerLoyalty(args),customerLoyalty(args)]);assert.equal(sent,1);
+});
+test('a clear Joy rejection takes no points and may be tried again', async () => {
+ const {db}=memory();let sent=0;
+ const loyalty=createJoyLoyalty({env,fetcher:joyRouter(()=>{sent++;return sent===1?Response.json({success:false},{status:400}):ok({id:'rw',couponCode:'LATER'});})});
+ const args={db,loyalty,shop,customerId,request,input:{action:'redeem',programId:'p1',points:100,operationId:'12345678-1234-4234-8234-123456789abc'}};
+ await assert.rejects(customerLoyalty(args),{code:'REDEEM_REJECTED'});
+ assert.equal((await customerLoyalty(args)).redemption.couponCode,'LATER');
+});
+test('coupon lookup skips used, older and ambiguous rewards', async () => {
+ const now=new Date().toISOString(),old='2026-01-01T00:00:00Z',row=(id,createdAt=now)=>({id,couponCode:id,shopifyCustomerId:42,createdAt});
+ const find=(rewards,usedCodes=[])=>createJoyLoyalty({env,fetcher:joyRouter(()=>ok({}),rewards)}).findRedemption({shop,customerId,programId:'p1',points:100,since:now,usedCodes});
+ assert.equal(await find([row('OLD',old)]),null);
+ assert.equal(await find([row('A')],['A']),null);
+ assert.equal(await find([row('A'),row('B')]),null);
+ assert.equal((await find([row('A'),row('B'),row('OLD',old)],['A'])).couponCode,'B');
 });
