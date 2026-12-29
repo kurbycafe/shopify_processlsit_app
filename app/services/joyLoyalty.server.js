@@ -23,6 +23,8 @@ export function joyTierList(rows) {
   return tiers.length ? tiers.sort((a, b) => a.minSpend - b.minSpend) : null;
 }
 const TIER_CACHE_MS = 10 * 60 * 1000;
+// Joy counts every request against a daily quota, so the shop check is not repeated for each customer.
+const SHOP_CHECK_MS = 10 * 60 * 1000;
 export class JoyRequestError extends Error {
   constructor(definitive = false) { super("Joy request failed"); this.definitive = definitive; }
 }
@@ -42,6 +44,10 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
       });
       result = await response.json();
     } catch { throw new JoyRequestError(); }
+    // Today's Joy quota, for the server log: once per shop check and once per coupon.
+    const left = response.headers.get("X-RateLimit-Remaining");
+    if (left !== null && (path === "/whoami" || path === "/programs/redemption/redeem"))
+      console.info(`[Joy quota] ${left} of ${response.headers.get("X-RateLimit-Limit") ?? "?"} requests left today`);
     if (!response.ok || result?.success !== true || result.data == null) {
       // Joy's own reason, without the query (it holds the customer id), keys or e-mail addresses.
       const reason = [result?.error?.code, result?.code, result?.error?.message, typeof result?.error === "string" ? result.error : null, result?.message]
@@ -53,14 +59,20 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
     }
     return result;
   }
+  let shopCheckedAt = 0;
+  async function checkShop() {
+    if (Date.now() - shopCheckedAt < SHOP_CHECK_MS) return;
+    const who = await call("/whoami");
+    if (who.data.id !== (env.JOY_SHOP_ID || knownShopId) || who.data.isInstalled !== true) throw unavailable();
+    shopCheckedAt = Date.now();
+  }
   async function customer(shop, customerId, context) {
     assertShop(shop);
     if (!/^gid:\/\/shopify\/Customer\/\d+$/.test(customerId || "")) throw unavailable();
     const key = `${shop}:${customerId}`;
     if (context instanceof Map && context.has(key)) return context.get(key);
     const lookup = (async () => {
-      const who = await call("/whoami");
-      if (who.data.id !== (env.JOY_SHOP_ID || knownShopId) || who.data.isInstalled !== true) throw unavailable();
+      await checkShop();
       const { data } = await call(`/customers/external/${customerId.split("/").pop()}`);
       if (String(data.shopifyCustomerId) !== customerId.split("/").pop() || !Number.isFinite(data.point) || data.point < 0) throw unavailable();
       return data;
@@ -123,15 +135,15 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
     // Points -> coupon through the REST API (app + secret key). The Joy Headless API
     // (customer token) needs Joy's Ultimate plan, so it is not used.
     // Errors marked redeemNotSent took no points, so the same operation may be tried again.
-    async redeemHeadless({ shop, customerId, programId, points }) {
+    // "program" is the one the caller has just read from Joy for this customer; without it, it is read here.
+    async redeemHeadless({ shop, customerId, programId, points, program: known }) {
       const rejected = () => Object.assign(new MobileApiError(400, "REDEEM_REJECTED", "포인트 교환이 승인되지 않았습니다. 잔액과 보상 조건을 확인해주세요."), { redeemNotSent: true });
       const id = customerId.split("/").pop();
-      let programs;
+      let program = known?.id === programId ? known : null;
       try {
-        await customer(shop, customerId);
-        programs = await this.redemptionPrograms({ shop, customerId });
+        assertShop(shop);
+        if (!program) program = (await this.redemptionPrograms({ shop, customerId })).find(p => p.id === programId);
       } catch { throw Object.assign(unavailable(), { redeemNotSent: true }); }
-      const program = programs.find(p => p.id === programId);
       if (!program?.spendPoint || points % program.spendPoint !== 0) throw rejected();
       const startedAt = Date.now();
       let result;

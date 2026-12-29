@@ -56,12 +56,12 @@ export async function customerLoyalty({ db, loyalty, shop, request, customerId, 
         throw new MobileApiError(400, "INVALID_INPUT", "교환 정보를 확인해주세요.");
       const requestKey = hash([shop, "LOYALTY_REDEMPTION", customerId, operationId]);
       const where = { requestKey, shop, customerId, type: "LOYALTY_REDEMPTION" };
-      let record = await db.customerRequest.findFirst({ where });
+      let record = await db.customerRequest.findFirst({ where }), program;
       if (!record && input.lookupOnly === true)
         throw new MobileApiError(404, "REDEEM_NOT_FOUND", "교환 요청을 찾지 못했습니다. 포인트 내역을 확인해주세요.");
       if (!record) {
         const programs = await loyalty.redemptionPrograms({ shop, customerId });
-        const program = programs.find(p => p.id === programId && p.event === "amount_discount" && p.redeemType === "dynamic");
+        program = programs.find(p => p.id === programId && p.event === "amount_discount" && p.redeemType === "dynamic");
         if (!program || !program.spendPoint || points % program.spendPoint !== 0)
           throw new MobileApiError(400, "INVALID_INPUT", "이 보상은 선택한 포인트로 교환할 수 없습니다.");
         record = await db.customerRequest.upsert({ where: { requestKey }, create: { ...where, status: "PENDING", payload: { programId, points } }, update: {} });
@@ -87,7 +87,7 @@ export async function customerLoyalty({ db, loyalty, shop, request, customerId, 
       }
       let redemption;
       try {
-        redemption = await loyalty.redeemHeadless({ shop, customerId, request, programId, points, operationId });
+        redemption = await loyalty.redeemHeadless({ shop, customerId, request, programId, points, operationId, program });
       } catch (error) {
         // Only a definite "not sent" or "rejected" may be sent again; anything unclear stays SENDING.
         if (error?.redeemNotSent === true)

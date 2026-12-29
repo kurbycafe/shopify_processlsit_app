@@ -28,7 +28,7 @@ Joy 관리자 Settings → Manage keys의 **REST API** App key와 Secret key를 
 
 Vercel 사용 시 process-list 프로젝트 → Settings → Environment Variables에서 Production 범위로 설정한 뒤, 이 코드가 포함된 백엔드를 재배포해야 런타임에 반영된다. 모바일의 `VITE_` 변수에는 비밀키를 넣지 않는다. Headless secret은 필요 없다.
 
-REST v2 공식 엔드포인트는 `https://dev-api.joy.so/rest_api/v2`. 매 지급 전 `/whoami`의 상점 ID와 설치 상태, 고객의 Shopify ID 및 멤버 상태를 확인한다. 다른 상점의 키로는 지급하지 않는다. 모바일 Shopify 토큰 기반 Headless 인증은 REST 키가 아직 없을 때 실제 잔액만 읽는 데 사용한다.
+REST v2 공식 엔드포인트는 `https://dev-api.joy.so/rest_api/v2`. 매 지급 전 고객의 Shopify ID 및 멤버 상태를 확인한다. `/whoami`의 상점 ID와 설치 상태는 Joy 하루 요청 한도 때문에 서버마다 10분에 한 번 확인한다. 다른 상점의 키로는 지급하지 않는다. 모바일 Shopify 토큰 기반 Headless 인증은 REST 키가 아직 없을 때 실제 잔액만 읽는 데 사용한다.
 
 ## 배포 전 읽기 전용 확인
 
