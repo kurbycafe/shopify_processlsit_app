@@ -43,6 +43,11 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
       result = await response.json();
     } catch { throw new JoyRequestError(); }
     if (!response.ok || result?.success !== true || result.data == null) {
+      // Joy's own reason, without the query (it holds the customer id), keys or e-mail addresses.
+      const reason = [result?.error?.code, result?.code, result?.error?.message, typeof result?.error === "string" ? result.error : null, result?.message]
+        .filter(value => typeof value === "string" || typeof value === "number").join(" | ")
+        .replace(/[^\s@]+@[^\s@]+/g, "[email]").replace(/\d{7,}/g, "[id]").slice(0, 300);
+      console.warn("[Joy] Request refused", path.split("?")[0].replace(/\d{7,}/g, "[id]"), response.status, reason);
       // Only an explicit, structured 4xx rejection proves no award was accepted.
       throw new JoyRequestError(response.status >= 400 && response.status < 500 && response.status !== 408 && result?.success === false);
     }

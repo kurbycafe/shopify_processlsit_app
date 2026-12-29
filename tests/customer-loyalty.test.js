@@ -300,3 +300,13 @@ test('coupon lookup skips used, older and ambiguous rewards', async () => {
  assert.equal(await find([row('A'),row('B')]),null);
  assert.equal((await find([row('A'),row('B'),row('OLD',old)],['A'])).couponCode,'B');
 });
+
+test('a refusal by Joy is logged with its reason but without customer data', async () => {
+ const lines = [], warn = console.warn; console.warn = (...args) => lines.push(args.join(' '));
+ try {
+  const loyalty = createJoyLoyalty({ env, fetcher: joyRouter(() => new Response(JSON.stringify({ success: false, error: { code: 'BAD_REQUEST', message: 'Minimum is 500 points for a@b.de 7801029525739' } }), { status: 400 })) });
+  await assert.rejects(loyalty.redeemHeadless({ shop, customerId, programId: 'p1', points: 100 }), { code: 'REDEEM_REJECTED' });
+ } finally { console.warn = warn; }
+ assert.ok(lines.some(line => line.includes('/programs/redemption/redeem 400 BAD_REQUEST | Minimum is 500 points')));
+ assert.ok(!/a@b\.de|7801029525739/.test(lines.join('\n')));
+});
