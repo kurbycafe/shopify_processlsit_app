@@ -1,68 +1,47 @@
 import { asCents } from "./priceTimeline.server.js";
 
 const CATALOG = `#graphql
-query TimelineCatalog {
-  products(query: "status:active") {
-    edges { node {
-      id onlineStoreUrl
-      variants { edges { node {
-        id
-        contextualPricing(context: { country: DE }) { price { amount currencyCode } }
-      } } }
-    } }
-  }
-}`;
-const START = `#graphql
-mutation StartTimeline($query: String!) {
-  bulkOperationRunQuery(query: $query) {
-    bulkOperation { id }
-    userErrors { message }
-  }
-}`;
-const STATUS = `#graphql
-query TimelineStatus($id: ID!) {
-  bulkOperation(id: $id) { status url objectCount }
-}`;
-
-const WAIT_MS = 3000;
-const TIMEOUT_MS = 125000;
-const LIMIT_BYTES = 30 * 1024 * 1024;
-
-// Only products published to the online store. Never record a crossed-out price.
-export function parseCatalog(text, expected) {
-  const lines = text.trim().split("\n");
-  if (lines.length !== Number(expected)) throw new Error("PARTIAL_PRICE_EXPORT");
-  const published = new Set();
-  const variants = [];
-  for (const line of lines) {
-    const row = JSON.parse(line);
-    if (row.id?.startsWith("gid://shopify/Product/")) {
-      if (row.onlineStoreUrl) published.add(row.id);
-    } else if (row.id?.startsWith("gid://shopify/ProductVariant/")) {
-      variants.push(row);
+query TimelineCatalog($cursor: String, $size: Int!) {
+  productVariants(first: $size, after: $cursor, query: "product_status:active") {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id
+      product { status onlineStoreUrl }
+      contextualPricing(context: { country: DE }) { price { amount currencyCode } }
     }
   }
-  return variants.filter(row => published.has(row.__parentId)).map(row => ({
-    variantId: row.id.split("/").pop(), cents: asCents(row.contextualPricing?.price),
-  }));
-}
+}`;
 
-export async function collectCatalog(query, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), download = fetch) {
-  const result = await query(START, { query: CATALOG });
-  const job = result?.data?.bulkOperationRunQuery;
-  const id = job?.bulkOperation?.id;
-  if (!id || job.userErrors?.length || result.errors?.length) throw new Error("PRICE_EXPORT_START_FAILED");
-  const deadline = Date.now() + TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    await wait(WAIT_MS);
-    const response = await query(STATUS, { id });
-    const op = response?.data?.bulkOperation;
-    if (!op || response.errors?.length) throw new Error("PRICE_EXPORT_STATUS_FAILED");
-    if (["CREATED", "RUNNING"].includes(op.status)) continue;
-    if (op.status !== "COMPLETED" || !op.url?.startsWith("https://")) throw new Error("PRICE_EXPORT_FAILED");
-    const file = await download(op.url, { signal: AbortSignal.timeout(20000), redirect: "error" });
-    if (!file.ok || Number(file.headers.get("content-length")) > LIMIT_BYTES) throw new Error("PRICE_DOWNLOAD_FAILED");
-    return parseCatalog(await file.text(), op.objectCount);
+// This installation allows paginated product reads, but no bulk export.
+// Read the entire catalog before any write, even on a throttled retry.
+export async function collectCatalog(query, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  const rows = [];
+  const seen = new Set();
+  let cursor = null;
+  for (let page = 0; page < 100; page++) {
+    const response = await query(CATALOG, { cursor, size: 250 });
+    const data = response?.data?.productVariants;
+    const info = data?.pageInfo;
+    if (response?.errors?.length || !Array.isArray(data?.nodes) || typeof info?.hasNextPage !== "boolean") {
+      throw new Error("PARTIAL_PRICE_EXPORT");
+    }
+    for (const item of data.nodes) {
+      const id = /^gid:\/\/shopify\/ProductVariant\/([1-9]\d*)$/.exec(item?.id)?.[1];
+      if (!id || seen.has(id) || !item.product?.status) throw new Error("INVALID_PRICE_PAGE");
+      seen.add(id);
+      if (item.product.status !== "ACTIVE" || !item.product.onlineStoreUrl) continue;
+      rows.push({ variantId: id, cents: asCents(item.contextualPricing?.price) });
+    }
+    if (!info.hasNextPage) {
+      if (!rows.length) throw new Error("EMPTY_PRICE_FEED");
+      return rows;
+    }
+    if (!info.endCursor || cursor === info.endCursor || !data.nodes.length) throw new Error("INVALID_PRICE_CURSOR");
+    cursor = info.endCursor;
+    const cost = response.extensions?.cost;
+    const limit = cost?.throttleStatus;
+    const needed = 2 * (cost?.requestedQueryCost ?? 50) - (limit?.currentlyAvailable ?? 0);
+    await wait(Math.max(200, Math.ceil(1000 * needed / (limit?.restoreRate || 100))));
   }
-  throw new Error("PRICE_EXPORT_TIMEOUT");
+  throw new Error("INCOMPLETE_PRICE_FEED");
 }
