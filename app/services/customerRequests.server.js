@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { MobileApiError, readPage } from "./mobileApi.server.js";
 import { listPublicReviews, listPublicReviewPage, createReview, reviewSummary } from "./productReviews.server.js";
 import { ensureCustomerB2bCoupon } from "./b2bCoupon.server.js";
-import { notifyAdminOfCustomerRequest } from "./adminOperationAlerts.server.js";
+import { notifyCustomerRequest } from "./adminOperationAlerts.server.js";
 import { attachOrderInspections } from "./customerRequestInspections.server.js";
 
 export const CUSTOMER_RETURN_ORDER_QUERY = `query ProcesslistReturnOrder($search: String!) {
@@ -44,8 +44,9 @@ export async function saveBusinessInquiry({ db, shop, input, customerId = null }
     where: { requestKey: requestKey([shop, "B2B", customerId, payload]) },
     create: { shop, customerId, type: "B2B", requestKey: requestKey([shop, "B2B", customerId, payload]), payload },
     update: {},
-    select: { id: true, createdAt: true, status: true },
+    select: { id: true, createdAt: true, status: true, updatedAt: true, payload: true },
   });
+  await notifyCustomerRequest({ db, shop, record: { ...record, type: "B2B", customerId }, payload });
   return { accepted: true, inquiryId: record.id, status: record.status, submittedAt: record.createdAt };
 }
 
@@ -75,7 +76,7 @@ export async function saveReturnRequest({ db, shop, request, customerQuery, inpu
     update: {},
     select: { id: true, createdAt: true, status: true, updatedAt: true, payload: true },
   });
-  await notifyAdminOfCustomerRequest({
+  await notifyCustomerRequest({
     db,
     shop,
     record: { ...record, type: "RETURN", orderId: order.id, customerId },
@@ -105,7 +106,7 @@ export async function saveOrderChangeRequest({ db, shop, request, customerQuery,
     update: {},
     select: { id: true, status: true, createdAt: true, updatedAt: true, payload: true },
   });
-  await notifyAdminOfCustomerRequest({
+  await notifyCustomerRequest({
     db,
     shop,
     record: { ...record, type: "SUPPORT", orderId: rawId, customerId },
@@ -316,14 +317,13 @@ export async function saveSupportRequest({ db, shop, request, verify, input }) {
     update: {},
     select: { id: true, createdAt: true, status: true, updatedAt: true, payload: true },
   });
-  if (type === "CLAIM") {
-    await notifyAdminOfCustomerRequest({
-      db,
-      shop,
-      record: { ...record, type, orderId: orderId || null, customerId },
-      payload,
-    });
-  }
+  // Every 1:1 inquiry and claim goes to the support inbox (claims also alert admins).
+  await notifyCustomerRequest({
+    db,
+    shop,
+    record: { ...record, type, orderId: orderId || null, customerId },
+    payload: { ...payload, photos: undefined },
+  });
   return { accepted: true, requestId: record.id, type, status: record.status, submittedAt: record.createdAt };
 }
 

@@ -441,3 +441,52 @@ test("OrderInspectionSummary renders inspection status, inspector, and issue ite
   assert.match(doneText, /재고 1개 부족/);
 });
 
+
+test("notifyCustomerRequest mails every request to service@dawayo.de once; urgent ones also reach admins", async () => {
+  const { notifyCustomerRequest } = await import("../app/services/adminOperationAlerts.server.js");
+  const { getSupportInboxRecipients } = await import("../app/utils/emailService.js");
+  const prev = process.env.SUPPORT_INBOX_EMAILS;
+  delete process.env.SUPPORT_INBOX_EMAILS;
+  assert.deepEqual(getSupportInboxRecipients(), ["service@dawayo.de"]);
+  if (prev !== undefined) process.env.SUPPORT_INBOX_EMAILS = prev;
+
+  const sent = [];
+  const sendEmail = async (mail) => { sent.push(mail); };
+  const rows = new Map();
+  const db = {
+    customerRequest: {
+      updateMany: async ({ where, data }) => {
+        const row = rows.get(where.id);
+        if (!row || +row.updatedAt !== +new Date(where.updatedAt)) return { count: 0 };
+        row.payload = data.payload;
+        row.updatedAt = new Date(+row.updatedAt + 1000);
+        return { count: 1 };
+      },
+    },
+  };
+  const make = (id, type, payload) => {
+    const row = { id, type, updatedAt: new Date("2026-12-25T10:00:00Z"), createdAt: new Date("2026-12-25T10:00:00Z"), payload };
+    rows.set(id, row);
+    return { ...row };
+  };
+  const base = { db, shop, sendEmail, isConfigured: () => true, adminRecipients: ["kgt@dawayo.de"] };
+
+  const inquiry = make("req-inq", "SUPPORT", { category: "inquiry", email: "a@b.de", message: "보관 방법?" });
+  const res1 = await notifyCustomerRequest({ ...base, record: inquiry, payload: inquiry.payload });
+  assert.equal(res1.sent, true);
+  assert.deepEqual(sent.map((m) => m.recipients), [["service@dawayo.de"]]);
+  assert.match(sent[0].subject, /1:1 문의/);
+
+  const again = await notifyCustomerRequest({ ...base, record: inquiry, payload: inquiry.payload });
+  assert.equal(again.sent, false);
+  assert.equal(sent.length, 1);
+
+  const b2b = make("req-b2b", "B2B", { companyName: "Kimchi GmbH", email: "x@y.de", message: "단가 문의" });
+  await notifyCustomerRequest({ ...base, record: b2b, payload: b2b.payload });
+  assert.match(sent[1].subject, /B2B 문의/);
+  assert.match(sent[1].htmlContent, /Kimchi GmbH/);
+
+  const claim = make("req-claim", "CLAIM", { category: "claim", claimType: "damage", orderId: "#18080", message: "깨짐" });
+  await notifyCustomerRequest({ ...base, record: claim, payload: claim.payload });
+  assert.deepEqual(sent.slice(2).map((m) => m.recipients), [["service@dawayo.de"], ["kgt@dawayo.de"]]);
+});

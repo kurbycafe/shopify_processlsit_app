@@ -42,6 +42,22 @@ export function getAdminAlertRecipients() {
   return parsed.length > 0 ? [...new Set(parsed)] : DEFAULT_ADMIN_ALERT_RECIPIENTS;
 }
 
+export const DEFAULT_SUPPORT_INBOX_RECIPIENTS = ["service@dawayo.de"];
+
+/**
+ * Inbox for every customer inquiry from the app (1:1 문의, claims, returns, order changes, B2B).
+ * Defaults to service@dawayo.de; SUPPORT_INBOX_EMAILS (comma/space separated) overrides it.
+ */
+export function getSupportInboxRecipients() {
+  const raw = (process.env.SUPPORT_INBOX_EMAILS || "").trim();
+  if (!raw) return DEFAULT_SUPPORT_INBOX_RECIPIENTS;
+  const parsed = raw
+    .split(/[,\s;]+/)
+    .map((email) => email.trim().toLowerCase())
+    .filter((email) => email.includes("@"));
+  return parsed.length > 0 ? [...new Set(parsed)] : DEFAULT_SUPPORT_INBOX_RECIPIENTS;
+}
+
 export function isEmailServiceConfigured() {
   return getEmailConfig().isConfigured;
 }
