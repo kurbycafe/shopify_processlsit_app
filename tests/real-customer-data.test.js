@@ -35,7 +35,8 @@ test('public configuration reads an empty database without inserting products, b
 });
 test('missing JSON settings do not add synthetic campaigns to otherwise real DB configuration',async()=>{
  const {db}=memory();db.mobileStorefrontConfig.findFirst=async()=>({freeShippingThreshold:75,tickersJson:{searchKeywords:[],subscriptionPlans:[]},updatedAt:new Date('2026-10-21')});
- const result=await getStorefrontConfig(shop,{db});assert.equal(result.store.freeShippingThreshold,75);assert.deepEqual(result.searchKeywords,[]);assert.deepEqual(result.subscriptionPlans,[]);assert.deepEqual(result.productOverrides,[]);
+ const result=await getStorefrontConfig(shop,{db});assert.equal(result.store.freeShippingThreshold,75);const {buildSearchRankings}=await import('../app/services/searchRankings.js');assert.deepEqual(result.searchKeywords,buildSearchRankings({}).map(row=>row.keyword)); // only the website's real counts
+ assert.deepEqual(result.subscriptionPlans,[]);assert.deepEqual(result.productOverrides,[]);
 });
 test('community writes persist real receipts, omit client prices and stock, and deduplicate retries',async()=>{
  const {db,writes}=memory();const first=await customerCommunity({...args(db),input:postInput});const second=await customerCommunity({...args(db),input:postInput});
