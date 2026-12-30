@@ -179,26 +179,67 @@ export function withLangFallback(ko, de, en) {
   };
 }
 
+// Facts: dawayo.de shipping and refund policy. The app shows these until its own list is saved in the settings.
 export const DEFAULT_FAQS = [
   {
     q: withLangFallback("배송은 얼마나 걸리나요?", "Wie lange dauert die Lieferung?", "How long does shipping take?"),
-    a: withLangFallback("독일 내 DHL·UPS Standard는 2~3영업일, UPS Express는 1~2영업일 걸립니다. 냉장·냉동 상품은 Express 배송 선택 시에만 발송됩니다.", "Innerhalb Deutschlands: DHL/UPS Standard 2–3 Werktage, UPS Express 1–2 Werktage. Kühl- und Tiefkühlware versenden wir nur mit Expressversand.", "Within Germany: DHL/UPS Standard 2–3 business days, UPS Express 1–2 business days. Chilled and frozen goods ship only with Express.")
+    a: withLangFallback("독일 안에서 일반 배송(DHL·UPS Standard)은 2~3영업일, UPS Express는 1~2영업일 걸려요. 냉장·냉동 상품은 Express로만 보내요.", "Innerhalb Deutschlands: DHL/UPS Standard 2–3 Werktage, UPS Express 1–2 Werktage. Kühl- und Tiefkühlware versenden wir nur mit Expressversand.", "Within Germany: DHL/UPS Standard 2–3 business days, UPS Express 1–2 business days. Chilled and frozen goods ship only with Express.")
   },
   {
-    q: withLangFallback("반품/교환은 어떻게 신청하나요?", "Wie kann ich Artikel zurücksenden?", "How do I request a return or exchange?"),
-    a: withLangFallback("마이페이지 > 반품/교환 내역에서 신청 가능하며, 수령 후 14일 이내 단순 변심 반품이 가능합니다. (신선식품 제외)", "Unter Mein Konto > Retouren kannst du Rücksendungen beantragen. Frische/verderbliche Waren sind vom Widerruf ausgeschlossen.", "You can request returns under My Page > Return History within 14 days (excluding perishable/fresh items).")
+    q: withLangFallback("배송비는 얼마인가요? 무료배송도 되나요?", "Was kostet der Versand? Gibt es kostenlosen Versand?", "How much is shipping? Is there free shipping?"),
+    a: withLangFallback("2027년 1월 2일부터 독일 내 일반 배송은 70€ 이상 주문하면 무료예요. 그 전까지는 60€ 이상이에요. 정확한 배송비는 결제할 때 주소를 넣으면 나와요.", "Ab 2. Januar 2027 ist der Standardversand innerhalb Deutschlands ab 70 € kostenlos, bis dahin ab 60 €. Die genauen Versandkosten siehst du an der Kasse nach Eingabe der Adresse.", "From 2 January 2027 standard shipping within Germany is free from €70, until then from €60. The exact cost is shown at checkout once you enter your address.")
+  },
+  {
+    q: withLangFallback("최소 주문 금액이 있나요?", "Gibt es einen Mindestbestellwert?", "Is there a minimum order value?"),
+    a: withLangFallback("네, 2027년 1월 2일부터 한 번 주문할 때 20€ 이상이어야 해요.", "Ja, ab 2. Januar 2027 beträgt der Mindestbestellwert 20 € pro Bestellung.", "Yes, from 2 January 2027 the minimum is €20 per order.")
+  },
+  {
+    q: withLangFallback("독일 밖으로도 배송되나요?", "Liefert ihr auch außerhalb Deutschlands?", "Do you ship outside Germany?"),
+    a: withLangFallback("네, 여러 나라로 보내요. 결제할 때 나라와 주소를 넣으면 배송이 되는지와 배송비가 나와요.", "Ja, wir liefern in mehrere Länder. Gib an der Kasse Land und Adresse ein, dann siehst du, ob und zu welchen Kosten wir liefern.", "Yes, we ship to several countries. Enter your country and address at checkout to see whether we deliver there and what it costs.")
+  },
+  {
+    q: withLangFallback("매장에서 직접 받을 수 있나요?", "Kann ich meine Bestellung im Laden abholen?", "Can I pick up my order in the store?"),
+    a: withLangFallback("네, 뒤셀도르프 매장(Erkrather Str. 343, 40231 Düsseldorf)에서 받을 수 있어요. 결제할 때 픽업을 고르고 시간을 정해주세요.", "Ja, in unserem Laden in Düsseldorf (Erkrather Str. 343, 40231 Düsseldorf). Wähle an der Kasse Abholung und eine Uhrzeit.", "Yes, at our store in Düsseldorf (Erkrather Str. 343, 40231 Düsseldorf). Choose pickup and a time at checkout.")
+  },
+  {
+    q: withLangFallback("내 주문이 어디쯤 왔는지 어떻게 보나요?", "Wo sehe ich, wo meine Bestellung ist?", "Where can I track my order?"),
+    a: withLangFallback("마이페이지 > 주문내역에서 주문을 누르면 배송 상태를 볼 수 있어요.", "Unter Mein Konto > Bestellungen: Tippe auf eine Bestellung, um den Lieferstatus zu sehen.", "Go to My Page > Orders and tap an order to see its delivery status.")
+  },
+  {
+    q: withLangFallback("주문을 취소하거나 주소를 바꿀 수 있나요?", "Kann ich stornieren oder die Adresse ändern?", "Can I cancel an order or change the address?"),
+    a: withLangFallback("발송 전이면 돼요. 마이페이지 > 주문내역에서 주문을 열고 '주문 취소 요청'이나 '주소 변경 요청'을 눌러주세요. 이미 운송장이 나왔으면 주소 변경에 2€가 들 수 있어요. 발송한 뒤에는 주소를 바꿀 수 없어요.", "Ja, solange die Bestellung nicht versendet ist. Öffne sie unter Mein Konto > Bestellungen und tippe auf „Stornierung anfragen“ oder „Adressänderung anfragen“. Ist das Versandetikett schon erstellt, können für die Adressänderung 2 € anfallen. Nach dem Versand ist keine Änderung mehr möglich.", "Yes, as long as it has not been shipped. Open the order under My Page > Orders and tap “Request cancellation” or “Request address change”. If the shipping label already exists, an address change may cost €2. After dispatch the address cannot be changed.")
+  },
+  {
+    q: withLangFallback("상품이 파손되거나 녹아서 왔어요.", "Meine Ware kam beschädigt oder aufgetaut an.", "My order arrived damaged or thawed."),
+    a: withLangFallback("받은 날부터 1주일 안에 마이페이지 > 배송 파손 / 지연 접수에서 사진과 함께 알려주세요. 확인한 뒤 보상 방법을 안내해드려요.", "Melde es innerhalb einer Woche nach Erhalt mit Fotos unter Mein Konto > Transportschaden / Verzögerung. Wir prüfen es und melden uns wegen der Entschädigung.", "Report it with photos within one week of delivery under My Page > Damage / delay claim. We will check it and get back to you about compensation.")
+  },
+  {
+    q: withLangFallback("반품은 어떻게 하나요? 비용이 드나요?", "Wie sende ich etwas zurück und was kostet das?", "How do I return something and what does it cost?"),
+    a: withLangFallback("받은 날부터 14일 안에 service@dawayo.de로 알려주세요. 단순 변심이면 반품 배송비를 내셔야 해요. UPS Access Point에 맡기면 박스당 7€, 집으로 가지러 가면 10€예요. 냉장·냉동 상품처럼 빨리 상하는 식품은 단순 변심으로 반품할 수 없어요.", "Schreib uns innerhalb von 14 Tagen nach Erhalt an service@dawayo.de. Bei Widerruf trägst du die Rücksendekosten: 7 € pro Karton über einen UPS Access Point oder 10 € bei Abholung. Schnell verderbliche Waren wie Kühl- und Tiefkühlware sind vom Widerruf ausgeschlossen.", "Write to service@dawayo.de within 14 days of delivery. If you change your mind you pay for the return: €7 per box via a UPS Access Point or €10 for a pickup. Perishable goods such as chilled and frozen food cannot be returned for change of mind.")
+  },
+  {
+    q: withLangFallback("환불은 언제 받나요?", "Wann bekomme ich mein Geld zurück?", "When will I get my refund?"),
+    a: withLangFallback("결제한 방법 그대로 돌려드려요. 보통 1~2주 걸려요.", "Wir erstatten auf die ursprüngliche Zahlungsart. Das dauert in der Regel 1–2 Wochen.", "We refund to your original payment method. This usually takes 1–2 weeks.")
   },
   {
     q: withLangFallback("유통기한이 임박한 상품도 있나요?", "Haben Angebote ein kurzes Mindesthaltbarkeitsdatum?", "Do discounted items have short expiry dates?"),
-    a: withLangFallback("할인 특가 상품 중 일부는 유통기한이 임박할 수 있으며, 상세페이지에 안내 문구가 표기됩니다.", "Einige Sonderangebote können ein kürzeres MHD haben, was auf der Produktseite transparent ausgewiesen ist.", "Some special deals may have shorter best-before dates, which is indicated clearly on the product page.")
+    a: withLangFallback("할인 상품 중 일부는 유통기한이 가까울 수 있어요. 그런 상품은 상품 페이지에 표시해요.", "Einige Angebote können ein kürzeres Mindesthaltbarkeitsdatum haben. Das steht dann auf der Produktseite.", "Some deals may have a shorter best-before date. This is shown on the product page.")
   },
   {
-    q: withLangFallback("적립 포인트는 언제 사용할 수 있나요?", "Wann kann ich meine Bonuspunkte einlösen?", "When can I use my reward points?"),
-    a: withLangFallback(
-      "보유 포인트는 마이페이지 계정에서 확인할 수 있으며, 적립 및 온라인 사용 조건은 고객센터에서 안내해 드립니다.",
-      "Deinen Punktestand findest du im Konto. Bitte kontaktiere unseren Kundenservice für Einlösebedingungen.",
-      "You can view your point balance in your account. Contact customer support for earning and redemption details."
-    )
+    q: withLangFallback("포인트는 어떻게 쓰나요?", "Wie löse ich meine Punkte ein?", "How do I use my points?"),
+    a: withLangFallback("마이페이지 맨 위 카드를 누르고 '쿠폰으로 바꾸기'를 눌러주세요. 100P가 1€ 쿠폰이 돼요. 바꾼 쿠폰은 다시 포인트로 돌릴 수 없어요.", "Tippe unter Mein Konto auf die oberste Karte und dann auf „In Gutschein umwandeln“. 100 Punkte ergeben einen Gutschein über 1 €. Eingelöste Punkte können nicht zurückgebucht werden.", "Tap the card at the top of My Page, then “Turn into coupon”. 100 points become a €1 coupon. Redeemed points cannot be returned.")
+  },
+  {
+    q: withLangFallback("쿠폰은 어디서 쓰나요?", "Wo nutze ich meinen Gutschein?", "Where do I use my coupon?"),
+    a: withLangFallback("마이페이지 > 쿠폰에서 '장바구니에서 사용'을 눌러주세요. 받은 코드가 있으면 같은 화면에서 등록할 수 있어요.", "Tippe unter Mein Konto > Gutscheine auf „Im Warenkorb nutzen“. Einen Code kannst du dort auch hinzufügen.", "Go to My Page > Coupons and tap “Use in cart”. You can also add a code there.")
+  },
+  {
+    q: withLangFallback("품절된 상품은 다시 들어오나요?", "Kommen ausverkaufte Artikel wieder?", "Will sold-out items come back?"),
+    a: withLangFallback("상품마다 달라요. 품절 상품에서 종 모양 버튼을 눌러 재입고 알림을 신청하면, 다시 들어왔을 때 알려드려요.", "Das hängt vom Artikel ab. Tippe beim ausverkauften Artikel auf die Glocke, dann benachrichtigen wir dich, sobald er wieder da ist.", "It depends on the item. Tap the bell on a sold-out item and we will let you know when it is back.")
+  },
+  {
+    q: withLangFallback("고객센터에 어떻게 연락하나요?", "Wie erreiche ich den Kundenservice?", "How do I contact customer service?"),
+    a: withLangFallback("service@dawayo.de로 메일을 보내주세요. 전화는 +49 211 5380 3150이고, 월요일~토요일 9:30~20:00에 받아요.", "Per E-Mail an service@dawayo.de oder telefonisch unter +49 211 5380 3150, Montag bis Samstag von 9:30 bis 20:00 Uhr.", "By e-mail at service@dawayo.de or by phone at +49 211 5380 3150, Monday to Saturday, 9:30 to 20:00.")
   }
 ];
 
