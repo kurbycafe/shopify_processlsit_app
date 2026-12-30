@@ -207,7 +207,9 @@ export const DEFAULT_FAQS = [
  */
 import { optimizeShopifyImageUrl } from "../utils/shopifyImage.js";
 
-export { optimizeShopifyImageUrl };
+import { buildSearchRankings, countSearch } from "./searchRankings.js";
+
+export { optimizeShopifyImageUrl, buildSearchRankings };
 
 /**
  * Seeds default storefront configuration if not yet initialized for the shop
@@ -215,23 +217,6 @@ export { optimizeShopifyImageUrl };
 // Kept for admin call compatibility. Reading a storefront must never create samples.
 export async function ensureStorefrontSeeded(rawShop, _db = prisma) {
   return resolveCanonicalShop(rawShop);
-}
-
-/**
- * Builds sorted search keyword rankings from aggregated customer search counts
- */
-const SEARCH_WINDOW_MS = 60 * 60 * 1000;
-const SEARCH_MIN_COUNT = 10;
-function recentSearchEvents(entry, now = Date.now()) {
-  return Array.isArray(entry?.events) ? entry.events.filter(t => Number.isFinite(t) && t > now - SEARCH_WINDOW_MS && t <= now) : [];
-}
-export function buildSearchRankings(statsObj, now = Date.now()) {
-  if (!statsObj || typeof statsObj !== "object" || Array.isArray(statsObj)) return [];
-  return Object.values(statsObj).filter(entry => typeof entry?.keyword === "string" && entry.keyword.trim().length >= 2)
-    .map(entry => ({ keyword: entry.keyword.trim(), events: recentSearchEvents(entry, now) }))
-    .filter(entry => entry.events.length >= SEARCH_MIN_COUNT)
-    .sort((a, b) => b.events.length - a.events.length || Math.max(...b.events) - Math.max(...a.events))
-    .slice(0, 10).map((entry, idx) => ({rank: idx + 1, keyword: entry.keyword, count: entry.events.length, updatedAt: new Date(Math.max(...entry.events)).toISOString()}));
 }
 
 export function isLegacySeedSearchKeywords(arr) {
@@ -634,14 +619,7 @@ export async function recordSearchKeyword(rawShop, rawKeyword, { db = prisma, no
     if (!existing) throw new Error("Storefront configuration unavailable");
     const timestamp = now();
     const settings = parseExtendedSettings(existing.tickersJson);
-    const stats = Object.create(null);
-    for (const [key, entry] of Object.entries(settings.searchKeywordStats || {})) {
-      const events = recentSearchEvents(entry, timestamp);
-      if (events.length && typeof entry.keyword === "string") stats[key] = {keyword: entry.keyword, events};
-    }
-    const key = clean.toLowerCase();
-    const events = [...(stats[key]?.events || []), timestamp];
-    stats[key] = {keyword: clean, events};
+    const { stats, keyword, count } = countSearch(settings.searchKeywordStats, clean, timestamp);
     const searchRankings = buildSearchRankings(stats, timestamp);
     const searchKeywords = searchRankings.map(r => r.keyword);
     const next = {...(existing.tickersJson && typeof existing.tickersJson === "object" && !Array.isArray(existing.tickersJson) ? existing.tickersJson : {}), searchKeywordStats: stats, searchKeywords};
@@ -650,7 +628,7 @@ export async function recordSearchKeyword(rawShop, rawKeyword, { db = prisma, no
     if (updated.count === 1) {
       invalidateStorefrontCache(shop);
       clearSearchRankingsCache(db, shop);
-      return {recorded: true, keyword: clean, count: events.length, searchRankings, searchKeywords, configVersion: newVersion};
+      return {recorded: true, keyword, count, searchRankings, searchKeywords, configVersion: newVersion};
     }
   }
   throw new Error("Search count update conflicted");

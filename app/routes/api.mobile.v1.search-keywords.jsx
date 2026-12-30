@@ -1,4 +1,5 @@
 import { getSearchRankings, recordSearchKeyword } from "../services/mobileStorefront.server.js";
+import { SEARCH_MIN_COUNT, SEARCH_WINDOW_MINUTES } from "../services/searchRankings.js";
 import { customerShop } from "../services/customerApi.server.js";
 import { enforceRateLimit } from "../services/rateLimit.server.js";
 import prisma from "../db.server.js";
@@ -27,8 +28,8 @@ export const loader = async ({ request }) => {
       {
         success: true,
         data: {
-          searchWindowMinutes: 60,
-          minimumSearchCount: 10,
+          searchWindowMinutes: SEARCH_WINDOW_MINUTES,
+          minimumSearchCount: SEARCH_MIN_COUNT,
           searchRankings,
           searchKeywords,
         },
@@ -77,7 +78,7 @@ export const action = async ({ request }) => {
     return Response.json(
       {
         success: true,
-        data: { ...result, searchWindowMinutes: 60, minimumSearchCount: 10 },
+        data: { ...result, searchWindowMinutes: SEARCH_WINDOW_MINUTES, minimumSearchCount: SEARCH_MIN_COUNT },
       },
       { headers: corsHeaders }
     );

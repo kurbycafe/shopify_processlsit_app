@@ -169,21 +169,42 @@ test("parseExtendedSettings preserves custom per-product storageTemp and MHD Dea
   assert.equal(parsed.productOverrides[0].pfand, 0.25);
 });
 
-test("search rankings require ten events in the last hour and expire without a new write", async () => {
+test("search rankings count 30 days, join spellings and forget old days", async () => {
   let config = {id:"cfg-1", shop:"dawayo.de", configVersion:"1", tickersJson:{searchKeywordStats:{old:{keyword:"old",count:100,updatedAt:new Date().toISOString()}}}};
   const db = {mobileStorefrontConfig:{findFirst:async()=>config, updateMany:async({where,data})=>{
     if (where.configVersion !== config.configVersion) return {count:0};
     config = {...config,...data}; return {count:1};
   }}};
-  let now = Date.parse("2026-10-29T12:00:00Z");
-  for (let i=0;i<9;i++) assert.deepEqual((await recordSearchKeyword("dawayo.de","김치",{db,now:()=>now})).searchRankings,[]);
-  const result=await recordSearchKeyword("dawayo.de","김치",{db,now:()=>now});
-  assert.equal(result.searchRankings[0].count,10);
-  assert.deepEqual(buildSearchRankings(config.tickersJson.searchKeywordStats, now + 3600000), []);
-  now += 3600000;
-  const expired = await recordSearchKeyword("dawayo.de","김치",{db,now:()=>now});
-  assert.equal(expired.count,1);
-  assert.deepEqual(expired.searchRankings,[]);
+  const day = 24 * 3600000;
+  let now = Date.parse("2026-10-29T12:00:00Z"); // before the website's own start counts
+  await recordSearchKeyword("dawayo.de","kimchi",{db,now:()=>now});
+  assert.deepEqual((await recordSearchKeyword("dawayo.de","김치",{db,now:()=>now})).searchRankings,[]);
+  now += 10 * day;
+  const result=await recordSearchKeyword("dawayo.de","Kimchi",{db,now:()=>now});
+  assert.deepEqual([result.searchRankings[0].keyword, result.searchRankings[0].count], ["김치", 3]);
+  assert.equal(config.tickersJson.searchKeywordStats.old, undefined);
+  assert.equal(buildSearchRankings(config.tickersJson.searchKeywordStats, now + 19 * day)[0].count, 3);
+  assert.deepEqual(buildSearchRankings(config.tickersJson.searchKeywordStats, now + 20 * day), []);
+});
+
+test("search rankings start with the website's counts, which fade out within 30 days", () => {
+  const at = (date) => Date.parse(`${date}T12:00:00Z`);
+  const first = buildSearchRankings({}, at("2026-12-30"));
+  assert.deepEqual(first.slice(0, 10).map((row) => row.keyword), ["김치", "새우젓", "고추장", "쌀", "참기름", "떡볶이", "불닭", "단무지", "떡국떡", "고구마"]);
+  assert.deepEqual(first.map((row) => row.rank), Array.from({ length: 20 }, (_, i) => i + 1));
+  assert.equal(buildSearchRankings({}, at("2027-01-14"))[0].count, 102);
+  assert.deepEqual(buildSearchRankings({}, at("2027-01-29")), []);
+  const events = Array.from({ length: 200 }, () => at("2026-12-30"));
+  assert.equal(buildSearchRankings({ x: { keyword: "떡국떡", events } }, at("2026-12-30"))[0].keyword, "떡국떡");
+});
+
+test("the stored search counts stay small", async () => {
+  const { countSearch } = await import("../app/services/searchRankings.js");
+  const now = Date.parse("2026-12-30T12:00:00Z");
+  let stats = {};
+  for (let i = 0; i < 450; i++) stats = countSearch(stats, `단어${i}`, now).stats;
+  assert.equal(Object.keys(stats).length, 400);
+  assert.ok(stats["단어449"]);
 });
 
 test("extended appUpdate parsing and evaluateClientUpdate handle force/optional/up-to-date and reject unsafe inputs", () => {
