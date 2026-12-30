@@ -8,8 +8,8 @@ const reference = "11111111-2222-4333-8444-555555555555";
 const now = new Date("2027-01-12T09:00:00+01:00"); // Tuesday
 const order = { date: "2027-01-12", time: "13:00", lines: [{ variantId, quantity: 2 }], reference };
 
-function setup({ pickup = { enabled: true, capacity: 2 }, variant = {}, draft = {}, userErrors = [], orders = {} } = {}) {
-  const rows = [], drafts = new Map(), inputs = [];
+function setup({ pickup = { enabled: true, capacity: 2 }, variant = {}, draft = {}, userErrors = [], orders = {}, noMinimum = { data: { draftOrderPrepareForBuyerCheckout: { userErrors: [] } } } } = {}) {
+  const rows = [], drafts = new Map(), inputs = [], noMinimumCalls = [];
   let clock = now, id = 0;
   const matches = (row, where) => Object.entries(where).every(([key, value]) =>
     value?.in ? value.in.includes(row[key]) : value?.gte ? row[key] >= value.gte : value?.lt ? row[key] < value.lt : row[key] === value);
@@ -27,7 +27,12 @@ function setup({ pickup = { enabled: true, capacity: 2 }, variant = {}, draft = 
       deleteMany: async ({ where }) => { for (const row of rows.filter((entry) => matches(entry, where))) rows.splice(rows.indexOf(row), 1); },
     },
   };
-  const graphql = async (_shop, query, variables) => {
+  const graphql = async (_shop, query, variables, ...options) => {
+    if (query.includes("bypassCartValidations: true")) {
+      noMinimumCalls.push([variables.id, ...options]);
+      if (noMinimum instanceof Error) throw noMinimum;
+      return noMinimum;
+    }
     if (query.includes("MobilePickupItems")) return { data: { customer: { firstName: "Mina", lastName: "Test" }, nodes: [{ id: variantId, inventoryPolicy: "DENY", inventoryQuantity: 5, inventoryItem: { tracked: true }, product: { status: "ACTIVE", onlineStoreUrl: "https://store.example/p" }, ...variant }] } };
     if (query.includes("draftOrderCreate")) {
       inputs.push(variables.input);
@@ -45,7 +50,7 @@ function setup({ pickup = { enabled: true, capacity: 2 }, variant = {}, draft = 
   };
   const mine = (customer = 1) => customerPickup({ db, shop, graphql, now, request: new Request("https://example.com?mine=1"), verify: async () => (customer ? `gid://shopify/Customer/${customer}` : null) });
   const pay = (index, orderId) => Object.assign([...drafts.values()][index], { status: "COMPLETED", order: orderId ? { id: orderId, cancelledAt: null } : null });
-  return { rows, drafts, inputs, db, graphql, call, mine, pay };
+  return { rows, drafts, inputs, noMinimumCalls, db, graphql, call, mine, pay };
 }
 
 test("pickup hours are public and stay hidden until the store switches pickup on", async () => {
@@ -68,6 +73,22 @@ test("a booked hour becomes a payment link without shipping costs", async () => 
   assert.equal(input.shippingAddress.countryCode, "DE");
   assert.equal(rows[0].status, "HELD");
   assert.equal(rows[0].payload.draftOrderId, "gid://shopify/DraftOrder/1");
+});
+
+test("the store's minimum order value is skipped, and the link survives when that fails", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const working = setup();
+  await working.call(order);
+  assert.deepEqual(working.noMinimumCalls, [["gid://shopify/DraftOrder/1", 1, "unstable"]]);
+  assert.equal(logged.mock.callCount(), 0);
+  const refused = { data: { draftOrderPrepareForBuyerCheckout: { userErrors: [{ message: "no" }] } } };
+  for (const noMinimum of [new Error("down"), { errors: [{ message: "unknown field" }] }, refused]) {
+    const failing = setup({ noMinimum });
+    assert.equal((await failing.call(order)).checkoutUrl, "https://store.example/invoices/1");
+    assert.equal(failing.rows[0].payload.draftOrderId, "gid://shopify/DraftOrder/1");
+    assert.equal(failing.drafts.size, 1);
+  }
+  assert.equal(logged.mock.callCount(), 3);
 });
 
 test("an hour cannot be overbooked, even by customers at the same moment", async () => {

@@ -21,6 +21,10 @@ export const PICKUP_ITEMS_QUERY = `query MobilePickupItems($ids: [ID!]!, $custom
 export const PICKUP_CREATE_MUTATION = `mutation MobilePickupCheckout($input: DraftOrderInput!) {
   draftOrderCreate(input: $input) { draftOrder { id invoiceUrl platformDiscounts { code } } userErrors { field message } }
 }`;
+// shortcut: bypassCartValidations exists only in Shopify's "unstable" API, move to ADMIN_API_VERSION once it is released there.
+export const PICKUP_NO_MINIMUM_MUTATION = `mutation MobilePickupNoMinimum($id: ID!) {
+  draftOrderPrepareForBuyerCheckout(id: $id, lockPricesForBuyer: NOCHANGE, allowDiscountCodesInCheckout: true, bypassCartValidations: true) { userErrors { field message } }
+}`;
 export const PICKUP_STATUS_QUERY = `query MobilePickupStatus($id: ID!) {
   draftOrder(id: $id) { id status order { id cancelledAt } }
 }`;
@@ -31,8 +35,8 @@ export const PICKUP_DELETE_MUTATION = `mutation MobilePickupRelease($input: Draf
   draftOrderDelete(input: $input) { deletedId userErrors { field message } }
 }`;
 
-export async function queryShopify(graphql, shop, document, variables) {
-  const result = await graphql(shop, document, variables);
+export async function queryShopify(graphql, shop, document, variables, ...options) {
+  const result = await graphql(shop, document, variables, ...options);
   if (result?.errors?.length || !result?.data) throw new MobileApiError(502, "SHOPIFY_UNAVAILABLE", "Pickup checkout is temporarily unavailable.");
   return result.data;
 }
@@ -50,6 +54,17 @@ async function bookedCounts(db, shop, now) {
   const booked = new Map();
   for (const { payload } of rows) booked.set(payload?.slot, (booked.get(payload?.slot) || 0) + 1);
   return booked;
+}
+
+// The store's minimum order value is a checkout rule and does not apply to pickup.
+// If this fails, the link still works for every order above the minimum, so the customer gets it anyway.
+async function skipOrderMinimum({ shop, graphql, id }) {
+  try {
+    const { draftOrderPrepareForBuyerCheckout: result } = await queryShopify(graphql, shop, PICKUP_NO_MINIMUM_MUTATION, { id }, 1, "unstable");
+    if (!result || result.userErrors?.length) throw new Error("refused");
+  } catch {
+    console.error("[Pickup] The order minimum could not be skipped; small pickup orders may be blocked at checkout.");
+  }
 }
 
 // Looks up the payment link of a booking and records its order once it is paid.
@@ -182,6 +197,7 @@ export async function customerPickup({ db, shop, request, verify, graphql, input
     draftOrderId = draft?.id || null;
     if (draftOrderCreate?.userErrors?.length || !draftOrderId || !/^https:\/\//.test(draft.invoiceUrl || "")) throw unavailable("CHECKOUT_REJECTED", "The pickup order could not be created.");
     await db.customerRequest.updateMany({ where: { id: row.id, type: PICKUP_TYPE }, data: { payload: { ...row.payload, draftOrderId } } });
+    await skipOrderMinimum({ shop, graphql, id: draftOrderId });
     return {
       checkoutUrl: draft.invoiceUrl,
       discountApplied: discountCode ? (draft.platformDiscounts || []).some(({ code }) => code?.toUpperCase() === discountCode.toUpperCase()) : null,
