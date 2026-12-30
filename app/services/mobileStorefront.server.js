@@ -192,7 +192,7 @@ export const DEFAULT_FAQS = [
   },
   {
     q: withLangFallback("최소 주문 금액이 있나요?", "Gibt es einen Mindestbestellwert?", "Is there a minimum order value?"),
-    a: withLangFallback("네, 2027년 1월 2일부터 한 번 주문할 때 20€ 이상이어야 해요.", "Ja, ab 2. Januar 2027 beträgt der Mindestbestellwert 20 € pro Bestellung.", "Yes, from 2 January 2027 the minimum is €20 per order.")
+    a: withLangFallback("네, 2027년 1월 2일부터 배송 주문은 20€ 이상이어야 해요. 매장 픽업에는 최소 금액이 없어요.", "Ja, ab 2. Januar 2027 beträgt der Mindestbestellwert für Lieferungen 20 €. Für die Abholung im Laden gilt er nicht.", "Yes, from 2 January 2027 the minimum is €20 for deliveries. It does not apply to store pickup.")
   },
   {
     q: withLangFallback("독일 밖으로도 배송되나요?", "Liefert ihr auch außerhalb Deutschlands?", "Do you ship outside Germany?"),
@@ -200,7 +200,7 @@ export const DEFAULT_FAQS = [
   },
   {
     q: withLangFallback("매장에서 직접 받을 수 있나요?", "Kann ich meine Bestellung im Laden abholen?", "Can I pick up my order in the store?"),
-    a: withLangFallback("네, 뒤셀도르프 매장(Erkrather Str. 343, 40231 Düsseldorf)에서 받을 수 있어요. 결제할 때 픽업을 고르고 시간을 정해주세요.", "Ja, in unserem Laden in Düsseldorf (Erkrather Str. 343, 40231 Düsseldorf). Wähle an der Kasse Abholung und eine Uhrzeit.", "Yes, at our store in Düsseldorf (Erkrather Str. 343, 40231 Düsseldorf). Choose pickup and a time at checkout.")
+    a: withLangFallback("네, 뒤셀도르프 매장(Erkrather Str. 343, 40231 Düsseldorf)에서 받을 수 있어요. 장바구니에서 매장 픽업을 고르고 날짜와 시간을 정해주세요.", "Ja, in unserem Laden in Düsseldorf (Erkrather Str. 343, 40231 Düsseldorf). Wähle im Warenkorb Abholung, Tag und Uhrzeit.", "Yes, at our store in Düsseldorf (Erkrather Str. 343, 40231 Düsseldorf). Choose store pickup, a day and a time in the cart.")
   },
   {
     q: withLangFallback("내 주문이 어디쯤 왔는지 어떻게 보나요?", "Wo sehe ich, wo meine Bestellung ist?", "Where can I track my order?"),
