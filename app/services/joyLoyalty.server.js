@@ -196,6 +196,7 @@ export function createJoyLoyalty({ env = process.env, fetcher = fetch } = {}) {
         if (String(row.shopifyCustomerId) !== customerId.split("/").pop() || typeof row.id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(row.id)) throw unavailable();
         return { id: row.id, code: typeof row.couponCode === "string" ? row.couponCode.slice(0,200) : null,
           title: typeof row.programTitle === "string" ? row.programTitle.slice(0,200) : "",
+          description: typeof row.programDescription === "string" ? row.programDescription.slice(0,200) : "",
           status: typeof row.discountStatus === "string" ? row.discountStatus : null,
           expiresAt: row.expiredAt || null, createdAt: row.createdAt || null };
       });

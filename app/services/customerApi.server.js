@@ -18,6 +18,7 @@ const POST_RESOURCES = new Set([
   "support-conversation",
   "subscription-request",
   "push-token",
+  "coupon-details",
 ]);
 const GET_POST_RESOURCES = new Set([
   "cart-sync",
