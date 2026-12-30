@@ -86,8 +86,9 @@ export async function releaseExpiredPickups({ db, shop, graphql, now = new Date(
   }
 }
 
+/** For cancelled and fully refunded orders. The record of an order that was already handed over stays. */
 export async function releaseCancelledPickup({ db, shop, orderId }) {
-  await db.customerRequest.deleteMany({ where: { shop: { in: getShopAliases(shop) }, type: PICKUP_TYPE, orderId } });
+  await db.customerRequest.deleteMany({ where: { shop: { in: getShopAliases(shop) }, type: PICKUP_TYPE, status: "CONFIRMED", orderId } });
 }
 
 // The signed-in customer's paid pickups with the code for the pickup slip.
@@ -128,6 +129,12 @@ export async function customerPickup({ db, shop, request, verify, graphql, input
   const discountCode = typeof input.discountCode === "string" ? input.discountCode.trim() : "";
   if (!lines.length || discountCode.length > 100 || !/^[0-9a-f-]{36}$/i.test(input.reference || "")) throw new MobileApiError(400, "INVALID_INPUT", "Invalid pickup order.");
 
+  // One open payment link per customer: a new try replaces the last one.
+  // This comes before the stock check, because the old link still reserves its items.
+  for (const row of await db.customerRequest.findMany({ where: { shop, customerId, type: PICKUP_TYPE, status: "HELD" } })) {
+    await settleHold({ db, shop, graphql, row });
+  }
+
   const { customer, nodes } = await queryShopify(graphql, shop, PICKUP_ITEMS_QUERY, { ids: lines.map((line) => line.variantId), customerId });
   const variants = new Map((nodes || []).filter(Boolean).map((variant) => [variant.id, variant]));
   // A draft order would happily sell sold-out or hidden products, so check them here.
@@ -137,11 +144,6 @@ export async function customerPickup({ db, shop, request, verify, graphql, input
     if (variant?.product?.status !== "ACTIVE" || !variant.product.onlineStoreUrl || (limited && variant.inventoryQuantity < line.quantity)) {
       throw unavailable("ITEM_UNAVAILABLE", "An item is not available in this quantity.");
     }
-  }
-
-  // One open payment link per customer: a new try replaces the last one.
-  for (const row of await db.customerRequest.findMany({ where: { shop, customerId, type: PICKUP_TYPE, status: "HELD" } })) {
-    await settleHold({ db, shop, graphql, row });
   }
 
   const day = pickupDays({ now, settings, booked: await bookedCounts(db, shop, now) }).find(({ date }) => date === input.date);

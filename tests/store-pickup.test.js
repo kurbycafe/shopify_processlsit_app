@@ -110,6 +110,13 @@ test("trying again replaces the customer's unpaid link but keeps a paid one", as
   assert.deepEqual(rows.map((row) => [row.payload.slot, row.status, row.orderId]), [["2027-01-12T15:00", "CONFIRMED", "gid://shopify/Order/7"], ["2027-01-12T16:00", "HELD", undefined]]);
 });
 
+test("the hour can be changed although the old link still reserves the last items", async () => {
+  const { call, rows, drafts } = setup({ variant: { get inventoryQuantity() { return 2 - 2 * drafts.size; } } });
+  await call(order);
+  await call({ ...order, time: "14:00" });
+  assert.deepEqual(rows.map((row) => row.payload.slot), ["2027-01-12T14:00"]);
+});
+
 test("unpaid hours are freed after 30 minutes, paid ones stay until the order is cancelled", async () => {
   const { call, rows, drafts, db, graphql } = setup();
   await call(order, 1);
@@ -121,6 +128,10 @@ test("unpaid hours are freed after 30 minutes, paid ones stay until the order is
   await releaseExpiredPickups({ db, shop, graphql, now: new Date(now.getTime() + 31 * 60000) });
   assert.equal(drafts.has(unpaid.id), false, "the old link can no longer be paid");
   assert.deepEqual(rows.map((row) => row.status), ["CONFIRMED"]);
+  rows[0].status = "COLLECTED";
+  await releaseCancelledPickup({ db, shop, orderId: "gid://shopify/Order/9" });
+  assert.equal(rows.length, 1, "the record of the handover stays");
+  rows[0].status = "CONFIRMED";
   await releaseCancelledPickup({ db, shop, orderId: "gid://shopify/Order/9" });
   assert.equal(rows.length, 0);
 });
