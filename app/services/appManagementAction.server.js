@@ -13,6 +13,7 @@ import { authenticate } from "../shopify.server.js";
 import prisma, { ensureDatabaseSchema } from "../db.server.js";
 import { saveStorefrontConfig } from "./productTemperatures.server.js";
 import { createAppFeatureRequest } from "./appFeatureRequests.server.js";
+import { parsePickupForm } from "../utils/pickupSlots.js";
 import { mapWithConcurrency } from "../utils/concurrency.js";
 import { executeGraphQLWithRetry } from "../utils/shopifyApi.js";
 
@@ -1194,6 +1195,24 @@ export async function appManagementAction({ request }) {
         }
       }
       return { success: true };
+    }
+
+    if (intent === "save_pickup_settings") {
+      const { settings, error } = parsePickupForm({
+        enabled: formData.get("enabled") === "true",
+        capacity: formData.get("capacity"),
+        closedDates: formData.get("closedDates"),
+        salePeriods: formData.get("salePeriods"),
+      });
+      if (error) return { success: false, error };
+      const existing = await prisma.mobileStorefrontConfig.findUnique({ where: { shop } });
+      const tickersJson = { ...parseExtendedSettings(existing?.tickersJson), pickup: settings };
+      await saveStorefrontConfig(prisma, {
+        where: { shop },
+        update: { tickersJson, configVersion: String(Date.now()) },
+        create: { shop, tickersJson, configVersion: String(Date.now()) },
+      });
+      return { success: true, message: settings.enabled ? "매장 픽업 설정을 저장했습니다. 앱에서 픽업 예약을 받습니다." : "매장 픽업 설정을 저장했습니다. 픽업 예약은 꺼져 있습니다." };
     }
 
     if (intent === "save_store_config") {

@@ -19,6 +19,7 @@ export const WRITE_LIMITS = {
   "photo-reviews": 5,
   "web-review": 5,
   "community-comments": 10,
+  "pickup": 10,
   "support-request": 10,
   "support-conversation": 20,
   "community-reactions": 60,

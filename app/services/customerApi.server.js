@@ -27,7 +27,7 @@ const GET_POST_RESOURCES = new Set([
   "referral",
   "community-posts", "community-comments", "attendance", "loyalty",
   "notification-preferences",
-  "photo-reviews", "notifications",
+  "photo-reviews", "notifications", "pickup",
 ]);
 
 export function customerShop(env = process.env) {

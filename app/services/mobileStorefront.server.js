@@ -2,6 +2,7 @@ import prisma from "../db.server.js";
 import { getShopAliases, resolveCanonicalShop } from "../utils/shopDomain.js";
 import { LOYALTY_POLICY } from "./joyLoyalty.server.js";
 import { normalizeArrivalCopy, normalizeArrivalSelection, normalizeArrivalOverrides } from "../utils/arrivalCopy.js";
+import { normalizePickupSettings } from "../utils/pickupSlots.js";
 import { BANNER_GRADIENT_PRESETS } from "../constants/bannerPresets.js";
 import {
   getCachedStorefrontConfig,
@@ -468,6 +469,7 @@ export function parseExtendedSettings(rawJson) {
     arrivalCopy: normalizeArrivalCopy(parsed.arrivalCopy),
     arrivalSelection: normalizeArrivalSelection(parsed.arrivalSelection),
     arrivalOverrides: normalizeArrivalOverrides(parsed.arrivalOverrides),
+    pickup: normalizePickupSettings(parsed.pickup),
   };
 }
 
@@ -791,7 +793,7 @@ export async function getStorefrontConfig(
       myPage: extended.myPage,
     },
     productOverrides,
-    ...(includeInactive ? { productRules: extended.productOverrides } : {}),
+    ...(includeInactive ? { productRules: extended.productOverrides, pickup: normalizePickupSettings(extended.pickup) } : {}),
     groupBuying: includeInactive
       ? extended.groupBuying
       : toPublicGroupBuying(extended.groupBuying, now),

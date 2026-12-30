@@ -1,9 +1,13 @@
 import { queueCustomerNotification } from "./mobileNotificationQueue.server.js";
 import { pushKey, validCustomerId } from "./mobilePushPolicy.server.js";
+import { getShopAliases } from "../utils/shopDomain.js";
 import { randomUUID } from "node:crypto";
 
 const gid = (type, value) => /^\d+$/.test(String(value || "")) ? `gid://shopify/${type}/${value}` : /^gid:\/\/shopify\/[A-Za-z]+\/\d+$/.test(value || "") && value.includes(`/${type}/`) ? value : null;
 export const FULFILLMENT_NOTIFICATION_QUERY = `query MobilePushOrder($id: ID!) { order(id: $id) { id name customer { id } } }`;
+
+// A store pickup is handed over at the counter: marking it fulfilled in Shopify must not tell the customer that it was shipped.
+const isStorePickup = async (db, shop, orderId) => Boolean(await db.customerRequest.findFirst({ where: { shop: { in: getShopAliases(shop) }, type: "PICKUP", orderId }, select: { id: true } }));
 
 export async function queueOrderPush({ db, shop, payload, topic, now = new Date() }) {
   topic = String(topic || "").toLowerCase().replaceAll("_", "/");
@@ -20,7 +24,8 @@ export async function queueOrderPush({ db, shop, payload, topic, now = new Date(
   }
   const paidAt = Date.parse(payload.processed_at || payload.created_at || "");
   if (payload.financial_status === "paid" && now.getTime() - paidAt < 2 * 86400000) await queue("paid", "주문 결제 확인", `${orderName} 주문의 결제가 확인되었습니다.`);
-  const fulfillments = Array.isArray(payload.fulfillments) ? payload.fulfillments : [];
+  let fulfillments = Array.isArray(payload.fulfillments) ? payload.fulfillments : [];
+  if (fulfillments.length && await isStorePickup(db, shop, orderId)) fulfillments = [];
   for (const fulfillment of fulfillments) {
     if (fulfillment.status !== "success" || !gid("Fulfillment", fulfillment.id)) continue;
     const delivered = fulfillment.shipment_status === "delivered";
@@ -42,7 +47,7 @@ export async function queueFulfillmentPush({ db, shop, payload, admin, isEvent =
   if (isEvent && !delivered) return;
   if (!isEvent && payload.status !== "success") return;
   const fulfillmentId = isEvent ? payload.fulfillment_id : payload.id;
-  if (!gid("Fulfillment", fulfillmentId)) return;
+  if (!gid("Fulfillment", fulfillmentId) || await isStorePickup(db, shop, order.id)) return;
   await queueCustomerNotification({ db, shop, customerId, category: "ORDER", eventKey: `${order.id}:${fulfillmentId}:${delivered ? "delivered" : "shipped"}`,
     title: delivered ? "배송 완료 안내" : "상품 출고 안내", body: `${String(order.name || "주문").slice(0, 60)} 주문의 ${delivered ? "배송이 완료되었습니다." : "상품이 출고되었습니다."}`, target: { type: "order", id: order.id } });
 }
