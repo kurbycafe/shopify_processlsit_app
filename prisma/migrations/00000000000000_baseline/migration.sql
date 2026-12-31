@@ -924,3 +924,27 @@ ALTER TABLE "AppFeatureRequest" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP(3
 CREATE INDEX IF NOT EXISTS "AppFeatureRequest_shop_createdAt_idx" ON "AppFeatureRequest"("shop", "createdAt");
 
 CREATE INDEX IF NOT EXISTS "AppFeatureRequest_shop_status_createdAt_idx" ON "AppFeatureRequest"("shop", "status", "createdAt");
+
+CREATE TABLE IF NOT EXISTS "StorePriceSample" (
+  "id" SERIAL NOT NULL,
+  "shop" TEXT NOT NULL,
+  "variantId" TEXT NOT NULL,
+  "observedAt" TIMESTAMPTZ(3) NOT NULL,
+  "day" VARCHAR(10) NOT NULL,
+  "cents" INTEGER NOT NULL,
+  CONSTRAINT "StorePriceSample_pkey" PRIMARY KEY ("id")
+);
+
+ALTER TABLE "StorePriceSample" ADD COLUMN IF NOT EXISTS "shop" TEXT;
+
+ALTER TABLE "StorePriceSample" ADD COLUMN IF NOT EXISTS "variantId" TEXT;
+
+ALTER TABLE "StorePriceSample" ADD COLUMN IF NOT EXISTS "observedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+
+ALTER TABLE "StorePriceSample" ADD COLUMN IF NOT EXISTS "day" VARCHAR(10);
+
+ALTER TABLE "StorePriceSample" ADD COLUMN IF NOT EXISTS "cents" INTEGER;
+
+CREATE INDEX IF NOT EXISTS "StorePriceSample_shop_day_idx" ON "StorePriceSample"("shop", "day");
+
+CREATE UNIQUE INDEX IF NOT EXISTS "StorePriceSample_shop_variantId_observedAt_key" ON "StorePriceSample"("shop", "variantId", "observedAt");

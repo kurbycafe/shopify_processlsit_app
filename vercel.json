@@ -39,6 +39,10 @@
     {
       "schedule": "15 2 * * *",
       "path": "/api/price-history-sync"
+    },
+    {
+      "schedule": "*/15 * * * *",
+      "path": "/api/price-timeline-sync"
     }
   ],
   "functions": {

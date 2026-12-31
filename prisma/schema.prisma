@@ -397,3 +397,16 @@ model AppFeatureRequest {
   @@index([shop, createdAt])
   @@index([shop, status, createdAt])
 }
+
+// Public German online-store observations. Unchanged prices need one sample per day.
+model StorePriceSample {
+  id         Int      @id @default(autoincrement())
+  shop       String
+  variantId  String
+  observedAt DateTime @db.Timestamptz(3)
+  day        String   @db.VarChar(10)
+  cents      Int
+
+  @@unique([shop, variantId, observedAt])
+  @@index([shop, day])
+}
