@@ -24,7 +24,7 @@ const DELIVERY_STATUS = {
   UNKNOWN: { tone: "critical", label: "확인 필요" },
 };
 const statusBadge = (row) => {
-  const status = DELIVERY_STATUS[row.status] || { label: row.status };
+  const status = (row.type === "PUSH_CAMPAIGN" && row.broadcast === "SENT" && { tone: "success", label: "전체 기기에 한 번에 발송" }) || DELIVERY_STATUS[row.status] || { label: row.status };
   return <Badge key={row.id} tone={status.tone}>{status.label}</Badge>;
 };
 
@@ -85,8 +85,10 @@ export const action = async ({ request }) => {
     await createPushCampaign({ db, shop: session.shop, input: { title: String(form.get("title") || ""), body: String(form.get("body") || ""), category: String(form.get("category") || ""),
       customerIds, requestId: String(form.get("requestId") || ""), scheduledAt, target: productId ? { type: "product", id: productId } : { type: "home" } } });
     if (!scheduledAt && firebasePushConfigured()) {
-      await expandPushCampaigns({ db, shop: session.shop }).catch(() => {});
+      const campaigns = await expandPushCampaigns({ db, shop: session.shop }).catch(() => null);
       const dispatched = await dispatchMobileNotifications({ db, shop: session.shop, limit: 50 }).catch(() => null);
+      if (campaigns?.broadcasts) return { message: "알림을 받겠다고 한 모든 기기에 한 번에 발송했습니다." };
+      if (campaigns?.waiting) return { message: "발송 요청을 저장했습니다. 밤 10시부터 아침 8시까지는 전체 발송을 하지 않고, 아침 8시 이후에 자동으로 발송합니다." };
       if (dispatched?.processed > 0) {
         return { message: `발송 요청 저장 및 즉시 발송 처리 완료 (${dispatched.processed}건).` };
       }

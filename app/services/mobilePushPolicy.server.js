@@ -49,9 +49,24 @@ export async function savePushPreferences(db, shop, customerId, input) {
     const payload = Object.fromEntries(Object.keys(EXTRA_PREFERENCES).map(key => [key, next[key]]));
     const requestKey = pushKey(shop, "PUSH_POLICY", customerId);
     await tx.customerRequest.upsert({ where: { requestKey }, create: { shop, customerId, type: "PUSH_POLICY", requestKey, payload }, update: { payload } });
+    await markCustomerDevicesPending(tx, shop, customerId);
     return next;
   };
   return typeof db.$transaction === "function" ? db.$transaction(write) : write(db);
+}
+
+// The topics of these devices are checked before the next message to everybody.
+async function markCustomerDevicesPending(db, shop, customerId) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const devices = (await db.customerRequest.findMany?.({ where: { shop, customerId, type: "PUSH_DEVICE", status: "ACTIVE" }, take: 101 })) || [];
+    let missed = 0;
+    for (const device of devices) {
+      const updated = await db.customerRequest.updateMany({ where: { id: device.id, shop, updatedAt: device.updatedAt }, data: { payload: { ...device.payload, topicsPending: true } } });
+      if (updated.count !== 1) missed++;
+    }
+    if (!missed) return;
+  }
+  throw new Error("Push devices changed concurrently; please retry.");
 }
 
 export function permitsPush(preferences, category) {

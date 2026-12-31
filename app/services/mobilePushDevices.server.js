@@ -1,6 +1,7 @@
 import { NOTIFICATION_LANGUAGES } from "../utils/notificationTexts.js";
 import { timingSafeEqual } from "node:crypto";
 import { MobileApiError } from "./mobileApi.server.js";
+import { carriedTopics } from "./mobilePushTopics.server.js";
 import { pushKey, pushCustomer, readPushPreferences } from "./mobilePushPolicy.server.js";
 const validIdentity = value => typeof value === "string" && /^[a-zA-Z0-9_-]{20,100}$/.test(value);
 const secretHash = value => pushKey("DEVICE_SECRET", value);
@@ -24,7 +25,7 @@ export async function registerMobileDevice({ db, shop, request, verify, input })
       // Persist a tombstone even when an older registration is still in flight.
       await tx.customerRequest.upsert({ where: { requestKey: revocationKey }, create: { shop, type: "PUSH_REVOCATION", requestKey: revocationKey, status: "REVOKED", payload: { installationId, bindingId, secretHash: secretHash(deviceSecret) } }, update: {} });
       if (!existing) await tx.customerRequest.upsert({ where: { requestKey }, create: { shop, type: "PUSH_DEVICE", requestKey, status: "DISABLED", payload: { installationId, bindingId, secretHash: secretHash(deviceSecret) } }, update: {} });
-      else await tx.customerRequest.updateMany({ where: { id: existing.id, shop, type: "PUSH_DEVICE", payload: { path: ["bindingId"], equals: bindingId } }, data: { status: "DISABLED", customerId: null } });
+      else await tx.customerRequest.updateMany({ where: { id: existing.id, shop, type: "PUSH_DEVICE", payload: { path: ["bindingId"], equals: bindingId } }, data: { status: "DISABLED", customerId: null, payload: { ...existing.payload, topicsPending: true } } });
       return { accepted: true, registered: false };
     }
     if (await tx.customerRequest.findUnique({ where: { requestKey: revocationKey } })) throw new MobileApiError(409, "BINDING_REVOKED", "This login's device binding has been revoked.");
@@ -33,7 +34,8 @@ export async function registerMobileDevice({ db, shop, request, verify, input })
     if (!platform) throw new MobileApiError(400, "UNSUPPORTED_PLATFORM", "Only configured Android or iOS FCM devices are accepted.");
     const token = typeof input.token === "string" ? input.token.trim() : "";
     if (token.length < 8 || token.length > 512 || /\s/.test(token) || /^(ios|android|web)_dawayo_/.test(token)) throw new MobileApiError(400, "INVALID_TOKEN", "Invalid provider token.");
-    const payload = { installationId, bindingId, secretHash: secretHash(deviceSecret), token, platform, language: NOTIFICATION_LANGUAGES.includes(input.language) ? input.language : 'ko', registeredAt: existing?.customerId === customerId && existing.payload.bindingId === bindingId ? existing.payload.registeredAt : new Date().toISOString() };
+    const sameToken = await tx.customerRequest.findMany({ where: { shop, type: "PUSH_DEVICE", requestKey: { not: requestKey }, payload: { path: ["token"], equals: token } }, take: 20 });
+    const payload = { ...carriedTopics(token, ...sameToken.map(row => row.payload), existing?.payload), installationId, bindingId, secretHash: secretHash(deviceSecret), token, platform, language: NOTIFICATION_LANGUAGES.includes(input.language) ? input.language : 'ko', registeredAt: existing?.customerId === customerId && existing.payload.bindingId === bindingId ? existing.payload.registeredAt : new Date().toISOString() };
     await tx.customerRequest.updateMany({ where: { shop, type: "PUSH_DEVICE", requestKey: { not: requestKey }, payload: { path: ["token"], equals: token } }, data: { status: "DISABLED", customerId: null } });
     const record = await tx.customerRequest.upsert({ where: { requestKey }, create: { shop, customerId, type: "PUSH_DEVICE", requestKey, status: "ACTIVE", payload }, update: { customerId, status: "ACTIVE", payload } });
     return { accepted: true, registrationId: record.id, registered: true, platform, bindingId };
