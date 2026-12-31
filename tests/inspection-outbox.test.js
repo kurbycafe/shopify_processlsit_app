@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { updateInspectionOutbox, drainInspectionOutbox } from "../app/services/inspectionPushOutbox.server.js";
+import { DISABLED_NOTIFICATIONS } from "../app/utils/notificationSwitches.js";
+
+// These tests cover the notifications that are switched off at the moment, too.
+DISABLED_NOTIFICATIONS.clear();
 
 const shop = "test.myshopify.com", orderId = "gid://shopify/Order/123", customerId = "gid://shopify/Customer/42";
 const done = [{ id: "line1", orderedQuantity: 2, inspectedQuantity: 2 }];

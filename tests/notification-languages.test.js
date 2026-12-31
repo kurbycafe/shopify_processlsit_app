@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { NOTIFICATION_LANGUAGES, localizedNotification, notificationText } from "../app/utils/notificationTexts.js";
 import { queueFulfillmentPush, queueOrderPush, queueRestockPush, queueSupportReplyPush } from "../app/services/mobileNotificationEvents.server.js";
+import { DISABLED_NOTIFICATIONS } from "../app/utils/notificationSwitches.js";
+
+// These tests cover the notifications that are switched off at the moment, too.
+DISABLED_NOTIFICATIONS.clear();
 
 const shop = "test.myshopify.com", customerId = "gid://shopify/Customer/55";
 const hangul = /[가-힣]/;

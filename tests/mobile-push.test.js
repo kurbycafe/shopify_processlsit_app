@@ -10,6 +10,10 @@ import { queueOrderPush, queueSupportReplyPush, queueInspectionPush, saveMobileR
 import { createPushCampaign, expandPushCampaigns, retryPushDelivery, batchRetryPushDelivery, listPushAdmin } from "../app/services/mobilePushAdmin.server.js";
 import { authorizePushWorker } from "../app/services/mobilePushWorkerAuth.server.js";
 import { customerCartReminder, checkCartReminders } from '../app/services/cartReminders.server.js';
+import { DISABLED_NOTIFICATIONS } from "../app/utils/notificationSwitches.js";
+
+// These tests cover the notifications that are switched off at the moment, too.
+DISABLED_NOTIFICATIONS.clear();
 
 const shop = "dawayo.myshopify.com", owner = "gid://shopify/Customer/1", other = "gid://shopify/Customer/2";
 const now = new Date("2026-10-26T12:00:00Z");
