@@ -1,6 +1,7 @@
 import { queueCustomerNotification } from "./mobileNotificationQueue.server.js";
 import { pushKey, validCustomerId } from "./mobilePushPolicy.server.js";
 import { notificationText } from "../utils/notificationTexts.js";
+import { DISABLED_NOTIFICATIONS } from "../utils/notificationSwitches.js";
 import { randomUUID } from "node:crypto";
 
 const gid = (type, value) => /^\d+$/.test(String(value || "")) ? `gid://shopify/${type}/${value}` : /^gid:\/\/shopify\/[A-Za-z]+\/\d+$/.test(value || "") && value.includes(`/${type}/`) ? value : null;
@@ -25,6 +26,7 @@ export async function queueOrderPush({ db, shop, payload, topic, now = new Date(
   for (const fulfillment of fulfillments) {
     if (fulfillment.status !== "success" || !gid("Fulfillment", fulfillment.id)) continue;
     const delivered = fulfillment.shipment_status === "delivered";
+    if (!delivered && DISABLED_NOTIFICATIONS.has("shipped")) continue;
     await queue(`${fulfillment.id}:${delivered ? "delivered" : "shipped"}`, delivered ? "delivered" : "shipped");
   }
   if (topic === "orders/create" && payload.financial_status !== "paid") await queue("created", "created");
@@ -33,13 +35,14 @@ export async function queueOrderPush({ db, shop, payload, topic, now = new Date(
 export async function queueFulfillmentPush({ db, shop, payload, admin, isEvent = false }) {
   const orderId = gid("Order", payload?.order_id);
   if (!orderId || !admin) return;
+  const delivered = isEvent ? payload.status === "delivered" : payload.shipment_status === "delivered";
+  if (!delivered && DISABLED_NOTIFICATIONS.has("shipped")) return;
   const response = await admin.graphql(FULFILLMENT_NOTIFICATION_QUERY, { variables: { id: orderId } });
   const result = await response.json();
   if (result.errors?.length || !result.data?.order) throw Error("Notification order verification failed.");
   const order = result.data.order;
   const customerId = order.customer?.id;
   if (!validCustomerId(customerId)) return;
-  const delivered = isEvent ? payload.status === "delivered" : payload.shipment_status === "delivered";
   if (isEvent && !delivered) return;
   if (!isEvent && payload.status !== "success") return;
   const fulfillmentId = isEvent ? payload.fulfillment_id : payload.id;
@@ -51,6 +54,7 @@ export async function queueFulfillmentPush({ db, shop, payload, admin, isEvent =
 // Warehouse inspection finished: tell the customer once per outcome. A partial
 // (still in progress) save never notifies.
 export async function queueInspectionPush({ db, shop, order, status, items = [], admin, eventKey }) {
+  if (DISABLED_NOTIFICATIONS.has("inspection")) return { queued: false, reason: "SWITCHED_OFF" };
   const orderId = gid("Order", order?.id);
   if (!orderId) return { queued: false, reason: "NO_ORDER" };
   if (!["SUCCESS", "ISSUE_REPORTED"].includes(status) || !Array.isArray(items) || items.length === 0 || items.some(item => !Number.isSafeInteger(item?.orderedQuantity) || item.orderedQuantity <= 0 || !Number.isSafeInteger(item?.inspectedQuantity) || item.inspectedQuantity < 0 || item.inspectedQuantity > item.orderedQuantity || (!item.issueType && item.inspectedQuantity < item.orderedQuantity))) return { queued: false, reason: "NOT_FINISHED" };
@@ -103,6 +107,7 @@ export async function saveMobileRestockInterest({ db, shop, customerId, variant 
 const isProductGid = (value) => typeof value === "string" && /^gid:\/\/shopify\/Product\/\d+$/.test(value);
 
 export async function queueRestockPush({ db, shop, variantId, productId, productTitle }) {
+  if (DISABLED_NOTIFICATIONS.has("restock")) return { more: false };
   const records = await db.customerRequest.findMany({ where: { shop, type: "MOBILE_RESTOCK", status: "PENDING", payload: { path: ["variantId"], equals: variantId } }, orderBy: { id: "asc" }, take: 100 });
   for (const record of records) {
     if (!validCustomerId(record.customerId)) {

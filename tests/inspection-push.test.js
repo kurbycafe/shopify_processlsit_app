@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { queueInspectionPush } from "../app/services/mobileNotificationEvents.server.js";
+import { DISABLED_NOTIFICATIONS } from "../app/utils/notificationSwitches.js";
+
+// These tests cover the notifications that are switched off at the moment, too.
+DISABLED_NOTIFICATIONS.clear();
 
 const shop = "test.myshopify.com";
 const order = { id: "gid://shopify/Order/10778", name: "#10778", customer: { id: "gid://shopify/Customer/55" } };
