@@ -8,6 +8,7 @@ import { createPushCampaign, expandPushCampaigns, listPushAdmin, retryPushDelive
 import { dispatchMobileNotifications } from "../services/mobileNotificationQueue.server.js";
 import { firebasePushConfigured } from "../services/firebaseMessaging.server.js";
 import { getShopAliases } from "../utils/shopDomain.js";
+import { campaignTarget } from "../utils/shopPageLink.js";
 
 // Keeps the admin menu on screen and offers a retry when this screen fails.
 export { RouteErrorBoundary as ErrorBoundary } from "../components/common/RouteErrorBoundary.jsx";
@@ -80,10 +81,11 @@ export const action = async ({ request }) => {
     if (form.get("intent") !== "campaign") throw Error();
     const customerIds = String(form.get("customerIds") || "").split(/[\s,]+/).filter(Boolean);
     if (form.get("test") === "true" && customerIds.length !== 1) return { error: "테스트 발송은 고객 ID 한 개를 지정해주세요." };
-    const productId = String(form.get("productId") || "").trim();
+    const target = campaignTarget(form.get("productId"));
+    if (!target) return { error: "연결할 페이지를 확인해주세요. 상품 번호나 dawayo.de의 상품·컬렉션 주소만 넣을 수 있습니다." };
     const scheduledAt = form.get("scheduledAt") || null;
     await createPushCampaign({ db, shop: session.shop, input: { title: String(form.get("title") || ""), body: String(form.get("body") || ""), category: String(form.get("category") || ""),
-      customerIds, requestId: String(form.get("requestId") || ""), scheduledAt, target: productId ? { type: "product", id: productId } : { type: "home" } } });
+      customerIds, requestId: String(form.get("requestId") || ""), scheduledAt, target } });
     if (!scheduledAt && firebasePushConfigured()) {
       const campaigns = await expandPushCampaigns({ db, shop: session.shop }).catch(() => null);
       const dispatched = await dispatchMobileNotifications({ db, shop: session.shop, limit: 50 }).catch(() => null);
@@ -187,7 +189,7 @@ export function PushNotificationsManager({ active = true }) {
         <TextField label="내용" value={body} onChange={setBody} multiline={3} maxLength={1000} autoComplete="off" />
         <Select label="수신 동의 유형" value={category} onChange={setCategory} options={[{ label: "공개 공지 (비로그인 포함)", value: "NOTICE" }, { label: "행사·혜택", value: "EVENT" }, { label: "마케팅", value: "MARKETING" }]} />
         <TextField label="대상 Shopify 고객 ID" helpText="쉼표 또는 줄바꿈으로 구분, 최대 100명. 비우면 해당 유형을 동의한 고객 전체. 공개 공지는 공지 수신을 켠 비로그인 기기도 포함합니다." value={customerIds} onChange={setCustomerIds} multiline={2} autoComplete="off" />
-        <TextField label="연결 상품 ID (선택)" helpText="gid://shopify/Product/숫자. 비우면 홈으로 이동합니다." value={productId} onChange={setProductId} autoComplete="off" />
+        <TextField label="연결 페이지 (선택)" helpText="dawayo.de의 상품·컬렉션 주소 또는 상품 번호. 예: /collections/all/hanga-shingo. 비우면 홈으로 이동합니다." value={productId} onChange={setProductId} autoComplete="off" />
         <label>예약 시각 (관리자 PC 현지 시각)<input type="datetime-local" value={schedule} onChange={event => setSchedule(event.target.value)} /></label>
         <Checkbox label="테스트 발송 (대상 고객 한 명 지정)" checked={test} onChange={setTest} />
         <Button variant="primary" disabled={busy || !title.trim() || !body.trim()} onClick={() => setConfirm({ type: "campaign" })}>발송 내용 확인</Button>
@@ -296,7 +298,7 @@ export default function PushNotificationsPage() {
       <TextField label="내용" value={body} onChange={setBody} multiline={3} maxLength={1000} autoComplete="off" />
       <Select label="수신 동의 유형" value={category} onChange={setCategory} options={[{ label: "공개 공지 (비로그인 포함)", value: "NOTICE" }, { label: "행사·혜택", value: "EVENT" }, { label: "마케팅", value: "MARKETING" }]} />
       <TextField label="대상 Shopify 고객 ID" helpText="쉼표 또는 줄바꿈으로 구분, 최대 100명. 비우면 해당 유형을 동의한 고객 전체. 공개 공지는 공지 수신을 켠 비로그인 기기도 포함합니다." value={customerIds} onChange={setCustomerIds} multiline={2} autoComplete="off" />
-      <TextField label="연결 상품 ID (선택)" helpText="gid://shopify/Product/숫자. 비우면 홈으로 이동합니다." value={productId} onChange={setProductId} autoComplete="off" />
+      <TextField label="연결 페이지 (선택)" helpText="dawayo.de의 상품·컬렉션 주소 또는 상품 번호. 예: /collections/all/hanga-shingo. 비우면 홈으로 이동합니다." value={productId} onChange={setProductId} autoComplete="off" />
       <label>예약 시각 (관리자 PC 현지 시각)<input type="datetime-local" value={schedule} onChange={event => setSchedule(event.target.value)} /></label>
       <Checkbox label="테스트 발송 (대상 고객 한 명 지정)" checked={test} onChange={setTest} />
       <Button variant="primary" disabled={busy || !title.trim() || !body.trim()} onClick={() => setConfirm({ type: "campaign" })}>발송 내용 확인</Button>

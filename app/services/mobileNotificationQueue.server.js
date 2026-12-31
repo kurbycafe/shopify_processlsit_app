@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isShopPagePath } from "../utils/shopPageLink.js";
 import { reachedByBroadcast } from "./mobilePushTopics.server.js";
 import { localizedNotification } from "../utils/notificationTexts.js";
 import { mapWithConcurrency } from "../utils/concurrency.js";
@@ -15,6 +16,7 @@ export function notificationTarget(target = {}) {
   if (target.type === "order" && /^gid:\/\/shopify\/Order\/\d+$/.test(target.id || "")) return { type: "order", id: target.id, ...(target.section === "inspection" ? { section: "inspection" } : {}) };
   if (target.type === "product" && /^gid:\/\/shopify\/Product\/\d+$/.test(target.id || "")) return { type: "product", id: target.id };
   if (target.type === "support" && /^[a-zA-Z0-9_-]{1,100}$/.test(target.id || "")) return { type: "support", id: target.id };
+  if (target.type === "link" && isShopPagePath(target.path)) return { type: "link", path: target.path };
   if (target.type === "cart") return {type:"cart"};
   if (target.type === "home" || !target.type) return { type: "home" };
   throw new MobileApiError(400, "INVALID_TARGET", "Invalid notification destination.");

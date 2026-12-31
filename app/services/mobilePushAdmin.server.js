@@ -18,7 +18,7 @@ export async function createPushCampaign({ db, shop, input, now = new Date() }) 
   if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() > now.getTime() + 90 * 86400000) throw new MobileApiError(400, "INVALID_INPUT", "예약 시간을 확인해주세요.");
   const target = notificationTarget(input.target);
   if (category === "NOTICE" && target.type !== "home") throw new MobileApiError(400, "INVALID_TARGET", "비로그인 공개 공지는 홈으로만 연결할 수 있습니다.");
-  if (!["home", "product"].includes(target.type)) throw new MobileApiError(400, "INVALID_TARGET", "행사 알림은 홈 또는 상품으로 연결해주세요.");
+  if (!["home", "product", "link"].includes(target.type)) throw new MobileApiError(400, "INVALID_TARGET", "행사 알림은 홈, 상품 또는 쇼핑몰 페이지로 연결해주세요.");
   const requestKey = pushKey(shop, "PUSH_CAMPAIGN", input.requestId);
   const payload = { title: input.title.trim(), body: input.body, category, target, recipients: [...new Set(recipients)], scheduledAt: scheduledAt.toISOString(), cursor: null, expanded: false };
   const record = await db.customerRequest.upsert({ where: { requestKey }, create: { shop, type: "PUSH_CAMPAIGN", requestKey, status: "QUEUED", payload }, update: {} });
