@@ -240,7 +240,7 @@ test('lookup-only returns a completed redemption and never resends a pending one
  const result=await customerLoyalty({...args,input:{...input,lookupOnly:true}});assert.equal(result.redemption.id,'reward');assert.equal(calls,1);
 });
 
-test('one loyalty request shares Joy identity verification without caching between customers or requests', async () => {
+test('one loyalty request shares Joy identity verification without caching a customer between requests', async () => {
  let shops=0, customers=0;const {db}=memory();
  const loyalty=createJoyLoyalty({env,fetcher:async url=>{
   if(url.endsWith('/whoami')){shops++;return ok({id:'joy-shop',isInstalled:true});}
@@ -249,8 +249,9 @@ test('one loyalty request shares Joy identity verification without caching betwe
  }});
  const args={db,loyalty,shop,customerId,request};
  const first=await customerLoyalty(args);assert.equal(first.verified,true);assert.equal(shops,1);assert.equal(customers,1);
- await customerLoyalty(args);assert.equal(shops,2);assert.equal(customers,2);
- await customerLoyalty({...args,customerId:other});assert.equal(shops,3);assert.equal(customers,3);
+ // The customer is checked for every request; the shop (fixed by the key) only every 10 minutes.
+ await customerLoyalty(args);assert.equal(shops,1);assert.equal(customers,2);
+ await customerLoyalty({...args,customerId:other});assert.equal(shops,1);assert.equal(customers,3);
 });
 
 test('Joy coupon pages use customer identity and validated cursors without repeating pages', async () => {
@@ -309,4 +310,26 @@ test('a refusal by Joy is logged with its reason but without customer data', asy
  } finally { console.warn = warn; }
  assert.ok(lines.some(line => line.includes('/programs/redemption/redeem 400 BAD_REQUEST | Minimum is 500 points')));
  assert.ok(!/a@b\.de|7801029525739/.test(lines.join('\n')));
+});
+
+test('making a coupon asks Joy only what it needs, because of the daily quota', async () => {
+ const paths = [];
+ const router = joyRouter(() => ok({ id: 'reward', couponCode: 'JOYCODE' }));
+ const loyalty = createJoyLoyalty({ env, fetcher: (url, options) => { paths.push(new URL(url).pathname.replace(/.*rest_api\/v2/, '')); return router(url, options); } });
+ const { db } = memory();
+ const redeem = operationId => customerLoyalty({ db, loyalty, shop, request, customerId, input: { action: 'redeem', programId: 'p1', points: 100, operationId } });
+ await redeem('12345678-1234-4234-8234-123456789abc');
+ assert.deepEqual(paths, ['/whoami', '/customers/external/42', '/programs/redemption', '/programs/redemption/redeem']);
+ paths.length = 0;
+ await redeem('22345678-1234-4234-8234-123456789abc');
+ assert.deepEqual(paths, ['/customers/external/42', '/programs/redemption', '/programs/redemption/redeem']);
+});
+
+test('the remaining Joy quota is logged when a coupon is made', async () => {
+ const lines = [], info = console.info; console.info = (...args) => lines.push(args.join(' '));
+ try {
+  const loyalty = createJoyLoyalty({ env, fetcher: joyRouter(() => new Response(JSON.stringify({ success: true, data: { couponCode: 'C' } }), { headers: { 'X-RateLimit-Limit': '2000', 'X-RateLimit-Remaining': '1987' } })) });
+  await loyalty.redeemHeadless({ shop, customerId, programId: 'p1', points: 100 });
+ } finally { console.info = info; }
+ assert.deepEqual(lines, ['[Joy quota] 1987 of 2000 requests left today']);
 });
