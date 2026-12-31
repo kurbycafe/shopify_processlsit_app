@@ -518,6 +518,17 @@ test('inspection push and inbox use the registered device and requested language
   assert.match(inbox.notifications[0].title,/inspection/i);
 });
 
+test('a push follows the language the device registered last', async () => {
+  const {db} = memory(); await consent(db);
+  const sent=[];
+  for (const [index, language] of ['zh','ja','de','en','ko'].entries()) {
+    await register(db, {...identity,language});
+    await queueOrderPush({db,shop,payload:{id:100+index,name:`#${100+index}`,customer:{id:1},financial_status:'pending'},topic:'orders/create',now});
+    await dispatch(db,async payload=>{sent.push(payload.title);return 'provider';});
+  }
+  assert.deepEqual(sent,['订单已收到','ご注文受付のお知らせ','Bestellung eingegangen','Order received','주문 접수 안내']);
+});
+
 test('stale inspection jobs do not send after the inspection event changes', async () => {
   const {db,rows} = memory(); await consent(db); await register(db);
   const outbox=await db.customerRequest.upsert({where:{requestKey:'inspection-outbox-test'},create:{shop,type:'INSPECTION_PUSH_OUTBOX',requestKey:'inspection-outbox-test',status:'QUEUED',payload:{eventId:'first'}},update:{}});
