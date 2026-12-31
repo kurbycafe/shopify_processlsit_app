@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { requireCustomer } from './customerCommunity.server.js';
 import { pushKey, readPushPreferences, permitsPush } from './mobilePushPolicy.server.js';
 import { queueCustomerNotification } from './mobileNotificationQueue.server.js';
+import { notificationText } from '../utils/notificationTexts.js';
 import { MobileApiError } from './mobileApi.server.js';
 
 export async function customerCartReminder({db,shop,request,verify,input,now=new Date()}) {
@@ -32,7 +33,7 @@ export async function checkCartReminders({db,shop,now=new Date(),limit=50}) {
  for(const row of rows){
   const current=await db.customerRequest.findFirst({where:{id:row.id,shop,customerId:row.customerId,type:'CART_REMINDER',status:'ACTIVE',updatedAt:row.updatedAt}});
   if(!current)continue;
-  const queued=await queueCustomerNotification({db,shop,customerId:row.customerId,category:'MARKETING',eventKey:`cart:${row.id}:${row.payload.cycle}`,title:'장바구니 상품 안내',body:'남겨둔 장바구니 상품을 확인해 보세요.',target:{type:'cart'},now});
+  const queued=await queueCustomerNotification({db,shop,customerId:row.customerId,category:'MARKETING',eventKey:`cart:${row.id}:${row.payload.cycle}`,...notificationText('cartReminder'),target:{type:'cart'},now});
   await db.customerRequest.updateMany({where:{id:row.id,shop,status:'ACTIVE',updatedAt:row.updatedAt},data:{status:queued.queued?'NOTIFIED':'DISABLED'}});
  }
 }

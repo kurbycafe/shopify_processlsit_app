@@ -1,6 +1,7 @@
 import { pushKey, readPushPreferences, permitsPush } from './mobilePushPolicy.server.js';
 import { requireCustomer } from './customerCommunity.server.js';
 import { queueCustomerNotification } from './mobileNotificationQueue.server.js';
+import { notificationText } from '../utils/notificationTexts.js';
 import { MobileApiError } from './mobileApi.server.js';
 
 export const PRICE_ALERT_VARIANT_QUERY = `query MobilePriceAlert($id: ID!) { productVariant(id: $id) { id price product { id title status onlineStoreUrl } } }`;
@@ -44,7 +45,7 @@ export async function checkPriceAlerts({db,shop,graphql,now=new Date(),limit=20}
       const fresh=await db.customerRequest.findFirst({where:{id:row.id,shop,customerId:row.customerId,type:'PRICE_ALERT',status:'ACTIVE',updatedAt:row.updatedAt}});
       if (!fresh) return;
       if (current < row.payload.baselineCents) {
-        const result=await queueCustomerNotification({db,shop,customerId:row.customerId,category:'MARKETING',eventKey:`price:${row.id}:${row.payload.cycle}`,title:'신청 상품 가격 인하',body:`${String(variant.product.title || '신청 상품').slice(0,90)}의 가격이 내려갔습니다.`,target:{type:'product',id:variant.product.id},now});
+        const result=await queueCustomerNotification({db,shop,customerId:row.customerId,category:'MARKETING',eventKey:`price:${row.id}:${row.payload.cycle}`,...notificationText('priceDrop',String(variant.product.title || '').slice(0,90)),target:{type:'product',id:variant.product.id},now});
         if (result.queued) await db.customerRequest.updateMany({where:{id:row.id,shop,status:'ACTIVE',updatedAt:row.updatedAt},data:{status:'NOTIFIED'}});
         else await db.customerRequest.updateMany({where:{id:row.id,shop,status:'ACTIVE',updatedAt:row.updatedAt},data:{status:'DISABLED'}});
       } else await db.customerRequest.updateMany({where:{id:row.id,shop,status:'ACTIVE',updatedAt:row.updatedAt},data:{payload:row.payload}});

@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { isShopPagePath } from "../utils/shopPageLink.js";
+import { reachedByBroadcast } from "./mobilePushTopics.server.js";
+import { localizedNotification } from "../utils/notificationTexts.js";
 import { mapWithConcurrency } from "../utils/concurrency.js";
 import { dispatchGuestNotices } from "./mobileGuestPush.server.js";
 import { MobileApiError } from "./mobileApi.server.js";
@@ -13,24 +16,25 @@ export function notificationTarget(target = {}) {
   if (target.type === "order" && /^gid:\/\/shopify\/Order\/\d+$/.test(target.id || "")) return { type: "order", id: target.id, ...(target.section === "inspection" ? { section: "inspection" } : {}) };
   if (target.type === "product" && /^gid:\/\/shopify\/Product\/\d+$/.test(target.id || "")) return { type: "product", id: target.id };
   if (target.type === "support" && /^[a-zA-Z0-9_-]{1,100}$/.test(target.id || "")) return { type: "support", id: target.id };
+  if (target.type === "link" && isShopPagePath(target.path)) return { type: "link", path: target.path };
   if (target.type === "cart") return {type:"cart"};
   if (target.type === "home" || !target.type) return { type: "home" };
   throw new MobileApiError(400, "INVALID_TARGET", "Invalid notification destination.");
 }
 
-export async function queueCustomerNotification({ db, shop, customerId, eventKey, category, title, body, target, translations, now = new Date() }) {
+export async function queueCustomerNotification({ db, shop, customerId, eventKey, category, title, body, target, translations, broadcast = null, expanded = false, now = new Date() }) {
   if (!validCustomerId(customerId) || !CATEGORY_PREFERENCE[category] || typeof eventKey !== "string" || !eventKey || eventKey.length > 400) throw new MobileApiError(400, "INVALID_NOTIFICATION", "Invalid notification recipient or event.");
   if (typeof title !== "string" || !title.trim() || title.length > 120 || typeof body !== "string" || body.length > 1000) throw new MobileApiError(400, "INVALID_NOTIFICATION", "Invalid notification content.");
   const preferences = await readPushPreferences(db, shop, customerId);
   if (!permitsPush(preferences, category)) return { queued: false, reason: "CONSENT_DISABLED" };
   const requestKey = pushKey(shop, MESSAGE_TYPE, customerId, eventKey);
   const record = await db.customerRequest.upsert({ where: { requestKey },
-    create: { shop, customerId, type: MESSAGE_TYPE, requestKey, status: "UNREAD", payload: { title: title.trim(), body, ...(translations ? { translations } : {}), target: notificationTarget(target), category, eventKey, expanded: false, expiresAt: new Date(now.getTime() + 7 * 86400000).toISOString() } }, update: {} });
+    create: { shop, customerId, type: MESSAGE_TYPE, requestKey, status: "UNREAD", payload: { title: title.trim(), body, ...(translations ? { translations } : {}), target: notificationTarget(target), category, eventKey, ...(broadcast ? { broadcast } : {}), expanded, expiresAt: new Date(now.getTime() + 7 * 86400000).toISOString() } }, update: {} });
   return { queued: true, notificationId: record.id };
 }
 
 function publicNotification(row, language) {
-  const content = row.payload.translations?.[language] || row.payload;
+  const content = localizedNotification(row.payload, language);
   return { id: row.id, title: content.title, body: content.body, category: row.payload.category,
     target: row.payload.target, read: row.status === "READ", createdAt: row.createdAt };
 }
@@ -52,17 +56,32 @@ export async function customerNotificationInbox({ db, shop, customerId, request,
   const search = new URL(request.url).searchParams;
   const id = search.get("id"), cursor = search.get("cursor");
   if ([id, cursor].some(value => value && !/^[a-zA-Z0-9_-]{1,100}$/.test(value))) throw new MobileApiError(400, "INVALID_INPUT", "Invalid notification cursor.");
+  const messageId = id && await broadcastMessageId({ db, shop, customerId, campaignId: id }) || id;
   const [rows, unreadCount] = await Promise.all([
-    db.customerRequest.findMany({ where: { shop, customerId, type: MESSAGE_TYPE, status: { in: ["READ", "UNREAD"] }, ...(id ? { id } : cursor ? { id: { lt: cursor } } : {}) }, orderBy: { id: "desc" }, take: 26 }),
+    db.customerRequest.findMany({ where: { shop, customerId, type: MESSAGE_TYPE, status: { in: ["READ", "UNREAD"] }, ...(messageId ? { id: messageId } : cursor ? { id: { lt: cursor } } : {}) }, orderBy: { id: "desc" }, take: 26 }),
     db.customerRequest.count({ where: { shop, customerId, type: MESSAGE_TYPE, status: "UNREAD" } }),
   ]);
   return { unreadCount, notifications: rows.slice(0, 25).map(row => publicNotification(row, search.get("lang"))), nextCursor: rows.length > 25 ? rows[24].id : null };
 }
 
+// A message to everybody carries the campaign id, the same for all. Finds this customer's
+// own copy, and creates it when the message is opened before the copies are written.
+async function broadcastMessageId({ db, shop, customerId, campaignId }) {
+  const campaign = await db.customerRequest.findFirst({ where: { id: campaignId, shop, type: "PUSH_CAMPAIGN" } });
+  if (!campaign?.payload.broadcast || campaign.payload.recipients.length) return null;
+  return (await queueCampaignMessage({ db, shop, customerId, campaign, expanded: false })).notificationId || null;
+}
+
+export function queueCampaignMessage({ db, shop, customerId, campaign, expanded, now }) {
+  const p = campaign.payload;
+  return queueCustomerNotification({ db, shop, customerId, eventKey: `campaign:${campaign.id}`, category: p.category, title: p.title, body: p.body, target: p.target, broadcast: p.broadcast, expanded, now });
+}
+
 async function expandNotification(db, message) {
   const devices = await db.customerRequest.findMany({ where: { shop: message.shop, customerId: message.customerId, type: "PUSH_DEVICE", status: "ACTIVE" }, orderBy: { id: "asc" }, take: 101 });
   if (devices.length > 100) throw new MobileApiError(409, "DEVICE_LIMIT", "Too many active devices.");
-  await mapWithConcurrency(devices, 5, async (device) => {
+  // A device that got the message through its topic must not get it again.
+  await mapWithConcurrency(devices.filter(device => !reachedByBroadcast(device, message.payload.broadcast)), 5, async (device) => {
     const requestKey = pushKey(message.shop, JOB_TYPE, message.id, device.id, device.payload.bindingId);
     await db.customerRequest.upsert({ where: { requestKey }, create: { shop: message.shop, customerId: message.customerId, type: JOB_TYPE, requestKey, status: "QUEUED",
       payload: { notificationId: message.id, deviceId: device.id, binding: device.payload.bindingId, category: message.payload.category, attempts: 0, availableAt: new Date(0).toISOString() } }, update: {} });
@@ -153,7 +172,7 @@ export async function dispatchMobileNotifications({
         const active=parts.length===3 && await db.customerRequest.findFirst({where:{id:parts[1],shop,customerId:job.customerId,type:'CART_REMINDER',status:'NOTIFIED',payload:{path:['cycle'],equals:parts[2]}}});
         if (!active) { await finish('SKIPPED',{attempts}); return; }
       }
-      const content = message.payload.translations?.[live.payload.language] || message.payload;
+      const content = localizedNotification(message.payload, live.payload.language);
       const providerId = await send({ token: live.payload.token, notificationId: message.id, customerId: job.customerId, category: message.payload.category, title: content.title, body: content.body });
       await finish("SENT", { attempts, providerId, sentAt: now.toISOString() });
     } catch (error) {

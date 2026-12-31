@@ -1,5 +1,6 @@
 import { queueCustomerNotification } from "./mobileNotificationQueue.server.js";
 import { pushKey, validCustomerId } from "./mobilePushPolicy.server.js";
+import { notificationText } from "../utils/notificationTexts.js";
 import { getShopAliases } from "../utils/shopDomain.js";
 import { randomUUID } from "node:crypto";
 
@@ -17,21 +18,21 @@ export async function queueOrderPush({ db, shop, payload, topic, now = new Date(
   // Only an order placed after the cart snapshot makes its reminder obsolete.
   const orderTime=Date.parse(payload?.created_at || payload?.processed_at || '');
   if(Number.isFinite(orderTime))await db.customerRequest.updateMany({where:{shop,customerId,type:'CART_REMINDER',status:{in:['ACTIVE','NOTIFIED']},updatedAt:{lte:new Date(orderTime+60000)}},data:{status:'SUSPENDED'}});
-  const orderName = String(payload.name || "주문").slice(0, 60);
-  const queue = (event, title, body) => queueCustomerNotification({ db, shop, customerId, category: "ORDER", eventKey: `${orderId}:${event}`, title, body, target: { type: "order", id: orderId }, now });
+  const orderName = String(payload.name || "").slice(0, 60);
+  const queue = (event, kind) => queueCustomerNotification({ db, shop, customerId, category: "ORDER", eventKey: `${orderId}:${event}`, ...notificationText(kind, orderName), target: { type: "order", id: orderId }, now });
   if (payload.cancelled_at || payload.financial_status === "voided") {
-    await queue("cancelled", "주문 취소 안내", `${orderName} 주문의 취소 상태가 변경되었습니다.`); return;
+    await queue("cancelled", "cancelled"); return;
   }
   const paidAt = Date.parse(payload.processed_at || payload.created_at || "");
-  if (payload.financial_status === "paid" && now.getTime() - paidAt < 2 * 86400000) await queue("paid", "주문 결제 확인", `${orderName} 주문의 결제가 확인되었습니다.`);
+  if (payload.financial_status === "paid" && now.getTime() - paidAt < 2 * 86400000) await queue("paid", "paid");
   let fulfillments = Array.isArray(payload.fulfillments) ? payload.fulfillments : [];
   if (fulfillments.length && await isStorePickup(db, shop, orderId)) fulfillments = [];
   for (const fulfillment of fulfillments) {
     if (fulfillment.status !== "success" || !gid("Fulfillment", fulfillment.id)) continue;
     const delivered = fulfillment.shipment_status === "delivered";
-    await queue(`${fulfillment.id}:${delivered ? "delivered" : "shipped"}`, delivered ? "배송 완료 안내" : "상품 출고 안내", `${orderName} 주문의 ${delivered ? "배송이 완료되었습니다." : "상품이 출고되었습니다."}`);
+    await queue(`${fulfillment.id}:${delivered ? "delivered" : "shipped"}`, delivered ? "delivered" : "shipped");
   }
-  if (topic === "orders/create" && payload.financial_status !== "paid") await queue("created", "주문 접수 안내", `${orderName} 주문이 접수되었습니다.`);
+  if (topic === "orders/create" && payload.financial_status !== "paid") await queue("created", "created");
 }
 
 export async function queueFulfillmentPush({ db, shop, payload, admin, isEvent = false }) {
@@ -49,7 +50,7 @@ export async function queueFulfillmentPush({ db, shop, payload, admin, isEvent =
   const fulfillmentId = isEvent ? payload.fulfillment_id : payload.id;
   if (!gid("Fulfillment", fulfillmentId) || await isStorePickup(db, shop, order.id)) return;
   await queueCustomerNotification({ db, shop, customerId, category: "ORDER", eventKey: `${order.id}:${fulfillmentId}:${delivered ? "delivered" : "shipped"}`,
-    title: delivered ? "배송 완료 안내" : "상품 출고 안내", body: `${String(order.name || "주문").slice(0, 60)} 주문의 ${delivered ? "배송이 완료되었습니다." : "상품이 출고되었습니다."}`, target: { type: "order", id: order.id } });
+    ...notificationText(delivered ? "delivered" : "shipped", String(order.name || "").slice(0, 60)), target: { type: "order", id: order.id } });
 }
 
 // Warehouse inspection finished: tell the customer once per outcome. A partial
@@ -67,19 +68,12 @@ export async function queueInspectionPush({ db, shop, order, status, items = [],
     customerId = result.data.order.customer?.id;
   }
   if (!validCustomerId(customerId)) return { queued: false, reason: "NO_CUSTOMER" };
-  const orderName = String(order.name || "주문").slice(0, 60);
+  const orderName = String(order.name || "").slice(0, 60);
   const issueCount = items.filter((item) => item?.issueType).length;
   const checked = status === "SUCCESS";
   return queueCustomerNotification({ db, shop, customerId, category: "ORDER",
     eventKey: eventKey || `${orderId}:inspection:${checked ? "checked" : "attention"}`,
-    translations: {
-      de: { title: checked ? "Qualitätsprüfung abgeschlossen" : "Hinweis zur Warenprüfung", body: checked ? `Die Prüfung Ihrer Bestellung ${orderName} ist abgeschlossen. Sehen Sie sich den Prüfbericht an.` : `Bei ${issueCount} Artikeln Ihrer Bestellung ${orderName} gibt es einen Hinweis. Bitte prüfen Sie den Prüfbericht.` },
-      en: { title: checked ? "Quality inspection complete" : "Order inspection update", body: checked ? `The inspection of your order ${orderName} is complete. View the inspection report.` : `${issueCount} item(s) in your order ${orderName} need attention. Please check the inspection report.` }
-    },
-    title: checked ? "상품 검수 완료 안내" : "주문 상품 확인 안내",
-    body: checked
-      ? `${orderName} 주문 상품의 물류센터 1:1 바코드 검수가 완료되었습니다. 검수 리포트를 확인해 보세요.`
-      : `${orderName} 주문 중 ${issueCount}개 상품에 확인 사항이 있습니다. 검수 리포트에서 확인해 주세요.`,
+    ...(checked ? notificationText("inspectionDone", orderName) : notificationText("inspectionIssue", orderName, issueCount)),
     target: { type: "order", id: orderId, section: "inspection" } });
 }
 
@@ -90,7 +84,7 @@ export async function queueSupportReplyPush({ db, shop, id, reply, messageId }) 
   const cleanReply = reply.trim();
   const preview = cleanReply.length > 80 ? cleanReply.slice(0, 80) + "..." : cleanReply;
   return queueCustomerNotification({ db, shop, customerId: record.customerId, category: "SUPPORT", eventKey: `reply:${id}:${messageId || pushKey(reply)}`,
-    title: "고객센터 답변", body: preview || "문의하신 내용에 답변이 등록되었습니다.", target: { type: "support", id } });
+    ...notificationText("supportReply", preview), target: { type: "support", id } });
 }
 
 export async function saveMobileRestockInterest({ db, shop, customerId, variant }) {
@@ -125,7 +119,7 @@ export async function queueRestockPush({ db, shop, variantId, productId, product
     const resolvedProductId = isProductGid(productId) ? productId : isProductGid(record.payload?.productId) ? record.payload.productId : null;
     const target = resolvedProductId ? { type: "product", id: resolvedProductId } : { type: "home" };
     await queueCustomerNotification({ db, shop, customerId: record.customerId, category: "RESTOCK", eventKey: `restock:${record.id}:${record.payload.cycle}`,
-      title: "신청 상품 재입고 안내", body: `${String(productTitle || "신청하신 상품").slice(0, 100)}이 재입고되었습니다.`, target });
+      ...notificationText("restock", String(productTitle || "").slice(0, 100)), target });
     await db.customerRequest.updateMany({ where: { id: record.id, shop, status: "PENDING", updatedAt: record.updatedAt }, data: { status: "NOTIFIED" } });
   }
   return { more: records.length === 100 };

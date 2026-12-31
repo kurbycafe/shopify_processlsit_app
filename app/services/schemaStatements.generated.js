@@ -310,4 +310,12 @@ export const schemaStatements = [
   {"kind":"column","table":"AppFeatureRequest","name":"updatedAt","sql":"ALTER TABLE \"AppFeatureRequest\" ADD COLUMN IF NOT EXISTS \"updatedAt\" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP"},
   {"kind":"index","table":"AppFeatureRequest","name":"AppFeatureRequest_shop_createdAt_idx","sql":"CREATE INDEX IF NOT EXISTS \"AppFeatureRequest_shop_createdAt_idx\" ON \"AppFeatureRequest\"(\"shop\", \"createdAt\")"},
   {"kind":"index","table":"AppFeatureRequest","name":"AppFeatureRequest_shop_status_createdAt_idx","sql":"CREATE INDEX IF NOT EXISTS \"AppFeatureRequest_shop_status_createdAt_idx\" ON \"AppFeatureRequest\"(\"shop\", \"status\", \"createdAt\")"},
+  {"kind":"table","table":"StorePriceSample","name":"StorePriceSample","sql":"CREATE TABLE IF NOT EXISTS \"StorePriceSample\" (\n  \"id\" SERIAL NOT NULL,\n  \"shop\" TEXT NOT NULL,\n  \"variantId\" TEXT NOT NULL,\n  \"observedAt\" TIMESTAMPTZ(3) NOT NULL,\n  \"day\" VARCHAR(10) NOT NULL,\n  \"cents\" INTEGER NOT NULL,\n  CONSTRAINT \"StorePriceSample_pkey\" PRIMARY KEY (\"id\")\n)"},
+  {"kind":"column","table":"StorePriceSample","name":"shop","sql":"ALTER TABLE \"StorePriceSample\" ADD COLUMN IF NOT EXISTS \"shop\" TEXT"},
+  {"kind":"column","table":"StorePriceSample","name":"variantId","sql":"ALTER TABLE \"StorePriceSample\" ADD COLUMN IF NOT EXISTS \"variantId\" TEXT"},
+  {"kind":"column","table":"StorePriceSample","name":"observedAt","sql":"ALTER TABLE \"StorePriceSample\" ADD COLUMN IF NOT EXISTS \"observedAt\" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP"},
+  {"kind":"column","table":"StorePriceSample","name":"day","sql":"ALTER TABLE \"StorePriceSample\" ADD COLUMN IF NOT EXISTS \"day\" VARCHAR(10)"},
+  {"kind":"column","table":"StorePriceSample","name":"cents","sql":"ALTER TABLE \"StorePriceSample\" ADD COLUMN IF NOT EXISTS \"cents\" INTEGER"},
+  {"kind":"index","table":"StorePriceSample","name":"StorePriceSample_shop_day_idx","sql":"CREATE INDEX IF NOT EXISTS \"StorePriceSample_shop_day_idx\" ON \"StorePriceSample\"(\"shop\", \"day\")"},
+  {"kind":"index","table":"StorePriceSample","name":"StorePriceSample_shop_variantId_observedAt_key","sql":"CREATE UNIQUE INDEX IF NOT EXISTS \"StorePriceSample_shop_variantId_observedAt_key\" ON \"StorePriceSample\"(\"shop\", \"variantId\", \"observedAt\")"},
 ];

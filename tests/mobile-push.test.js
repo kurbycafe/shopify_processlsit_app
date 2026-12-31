@@ -1,5 +1,6 @@
 import { createCustomerResolver } from "../app/services/customerResources.server.js";
 import { guestNoticeDevice, queueGuestNotices, dispatchGuestNotices } from "../app/services/mobileGuestPush.server.js";
+import { memory } from "./helpers/push-memory.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerMobileDevice } from "../app/services/mobilePushDevices.server.js";
@@ -16,49 +17,6 @@ const shop = "dawayo.myshopify.com", owner = "gid://shopify/Customer/1", other =
 const now = new Date("2026-10-26T12:00:00Z");
 const identity = { installationId: "installation-123456789012345", deviceSecret: "secret-1234567890123456789012345", bindingId: "binding-12345678901234567890", token: "real-fcm-provider-token-123456789", platform: "android" };
 const request = new Request("https://localhost/api/customer/v1/push-token", { method: "POST" });
-const equal = (a, b) => a instanceof Date || b instanceof Date ? +new Date(a) === +new Date(b) : a === b;
-function field(value, condition) {
-  if (condition === undefined) return true;
-  if (condition === null || typeof condition !== "object" || condition instanceof Date) return equal(value, condition);
-  if (condition.path) return field(condition.path.reduce((row, key) => row?.[key], value), Object.fromEntries(Object.entries(condition).filter(([key]) => key !== "path")));
-  return Object.entries(condition).every(([operator, expected]) => {
-    if (operator === "equals") return equal(value, expected);
-    if (operator === "in") return expected.some(item => equal(value, item));
-    if (operator === "not") return !field(value, expected);
-    if (operator === "lt") return value < expected;
-    if (operator === "lte") return value <= expected;
-    if (operator === "gt") return value > expected;
-    if (operator === "gte") return value >= expected;
-    return field(value?.[operator], expected);
-  });
-}
-function matches(row, where = {}) {
-  return Object.entries(where).every(([key, condition]) => key === "NOT" ? !matches(row, condition) : key === "AND" ? condition.every(item => matches(row, item)) : key === "OR" ? condition.some(item => matches(row, item)) : key === "shop_customerId" ? matches(row, condition) : field(row[key], condition));
-}
-function memory() {
-  const rows = [], preferences = []; let sequence = 0, tick = 0;
-  const model = records => ({
-    findUnique: async ({ where }) => structuredClone(records.find(row => matches(row, where)) || null),
-    findFirst: async options => (await model(records).findMany({ ...options, take: 1 }))[0] || null,
-    findMany: async ({ where, orderBy, take, select } = {}) => {
-      let result = records.filter(row => matches(row, where));
-      if (orderBy) { const [key, direction] = Object.entries(orderBy)[0]; result = [...result].sort((a, b) => (a[key] > b[key] ? 1 : a[key] < b[key] ? -1 : 0) * (direction === "desc" ? -1 : 1)); }
-      if (take) result = result.slice(0, take);
-      return structuredClone(result.map(row => select ? Object.fromEntries(Object.keys(select).map(key => [key, row[key]])) : row));
-    },
-    count: async ({ where }) => records.filter(row => matches(row, where)).length,
-    upsert: async ({ where, create, update }) => {
-      let row = records.find(row => matches(row, where));
-      if (!row) { row = { id: `row${String(++sequence).padStart(8, "0")}`, status: "REQUESTED", createdAt: new Date(+now + ++tick), updatedAt: new Date(+now + tick), ...structuredClone(create) }; records.push(row); }
-      else if (Object.keys(update).length) Object.assign(row, structuredClone(update), { updatedAt: new Date(+now + ++tick) });
-      return structuredClone(row);
-    },
-    updateMany: async ({ where, data }) => { const found = records.filter(row => matches(row, where)); for (const row of found) Object.assign(row, structuredClone(data), { updatedAt: new Date(+now + ++tick) }); return { count: found.length }; },
-  });
-  const db = { customerRequest: model(rows), customerNotificationPreference: model(preferences), $executeRaw: async () => 1 };
-  db.$transaction = callback => callback(db);
-  return { db, rows, preferences };
-}
 async function consent(db, customerId = owner, patch = {}) {
   return savePushPreferences(db, shop, customerId, { pushEnabled: true, orderUpdates: true, supportReplies: true, restockUpdates: true, events: true, marketing: true, quietEnabled: false, ...patch });
 }
@@ -518,6 +476,17 @@ test('inspection push and inbox use the registered device and requested language
   assert.match(sent[0].title,/Qualitätsprüfung/);
   const inbox=await customerNotificationInbox({db,shop,customerId:owner,request:new Request('https://localhost/api?lang=en')});
   assert.match(inbox.notifications[0].title,/inspection/i);
+});
+
+test('a push follows the language the device registered last', async () => {
+  const {db} = memory(); await consent(db);
+  const sent=[];
+  for (const [index, language] of ['zh','ja','de','en','ko'].entries()) {
+    await register(db, {...identity,language});
+    await queueOrderPush({db,shop,payload:{id:100+index,name:`#${100+index}`,customer:{id:1},financial_status:'pending'},topic:'orders/create',now});
+    await dispatch(db,async payload=>{sent.push(payload.title);return 'provider';});
+  }
+  assert.deepEqual(sent,['订单已收到','ご注文受付のお知らせ','Bestellung eingegangen','Order received','주문 접수 안내']);
 });
 
 test('stale inspection jobs do not send after the inspection event changes', async () => {
