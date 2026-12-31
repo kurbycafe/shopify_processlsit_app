@@ -8,6 +8,7 @@ import koTranslations from "@shopify/polaris/locales/ko.json";
 import { waitUntil } from "@vercel/functions";
 import shopify, { authenticate } from "../shopify.server";
 import { ensureRequiredWebhooksInBackground } from "../services/webhookRegistration.server.js";
+import { countOpenOrders } from "../services/dashboardData.server.js";
 
 import { AppFeedbackProvider } from "../components/common/AppFeedback.jsx";
 import AppLoadingState from "../components/common/AppLoadingState.jsx";
@@ -62,12 +63,14 @@ export const loader = async ({ request }) => {
     }
   }
 
-  return { apiKey: process.env.SHOPIFY_API_KEY || "" };
+  return { apiKey: process.env.SHOPIFY_API_KEY || "", openOrders: await countOpenOrders(admin) };
 };
 
 export default function App() {
-  const { apiKey } = useLoaderData();
+  const { apiKey, openOrders: openAtStart } = useLoaderData();
   const checkFetcher = useFetcher();
+  // Shopify's app menu has no number badge of its own, so the count is part of the label; the 5-minute check keeps it fresh.
+  const openOrders = checkFetcher.data?.openOrders ?? openAtStart;
   const location = useLocation();
   const lastLoggedPathRef = useRef("");
 
@@ -120,7 +123,7 @@ export default function App() {
       <s-app-nav>
         <s-link href="/app">대시보드</s-link>
         <s-link href="/app/pick-list">처리중 리스트</s-link>
-        <s-link href="/app/lieferschein">납품서(Lieferschein)</s-link>
+        <s-link href="/app/lieferschein">{`납품서(Lieferschein)${openOrders ? ` ${openOrders}` : ""}`}</s-link>
         <s-link href="/app/inspect">주문 검수</s-link>
         <s-link href="/app/pickups">매장 픽업</s-link>
         <s-link href="/app/container-catalog">컨테이너 입고</s-link>

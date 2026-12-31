@@ -2,6 +2,7 @@ import prisma, { ensureDatabaseSchema } from "../db.server.js";
 import { normalizeProductType, isIcePackageVariant } from "../utils/productTemperatures.js";
 import { shippableQuantity } from "../utils/shipQuantity.js";
 import { checkIsB2B } from "../utils/invoice.js";
+import { pickupLabel } from "../utils/pickupSlots.js";
 import { detectOrderCancellationStatus } from "../utils/cancellationDetector.js";
 import { completeOrderLineItems, readOrderNodes } from "./orderPagination.server.js";
 import { resolveTaxRate, resolveShippingTaxDetails } from "./invoiceTax.js";
@@ -317,7 +318,9 @@ export async function loadLieferscheinDetail({ admin, shop, db = prisma, rawIds 
     const soldOutActionAttr = (node.customAttributes || []).find((attr) => attr.key === "sold_out_action");
     const soldOutAction = soldOutActionAttr ? soldOutActionAttr.value : null;
 
-    const shippingTitle = isDraft
+    // A customer can move a pickup: the attribute has the current time, the shipping line the first one.
+    const pickup = pickupLabel({ customAttributes: node.customAttributes || [] });
+    const shippingTitle = pickup ? `Abholung im Geschäft: ${pickup}` : isDraft
       ? (node.draftShippingLine?.title || node.shippingLine?.title || "Standard Delivery")
       : (node.shippingLines?.edges?.[0]?.node?.title || "Standard Delivery");
 

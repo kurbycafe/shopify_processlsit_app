@@ -85,6 +85,12 @@ function readyAt(today, settings, isOpen) {
   return null;
 }
 
+/** The booked time as it is written on a pickup order ("07.01.2027, 18:00–19:00 Uhr"), or null for an order that is shipped. */
+export const pickupLabel = ({ customAttributes = [], shippingMethod = "" } = {}) =>
+  customAttributes.find(({ key }) => key === "Abholung")?.value || /^Abholung im Geschäft: (.+)$/.exec(shippingMethod)?.[1] || null;
+/** Puts those labels in the order of their time. */
+export const pickupSortKey = (label) => String(label).replace(/^(\d\d)\.(\d\d)\.(\d{4}), /, "$3-$2-$1T");
+
 /** Bookable hours for the next 7 days. `booked` counts orders per "2026-12-31T14:00". */
 export function pickupDays({ now, settings, booked = new Map() }) {
   const today = berlinClock(now);

@@ -10,7 +10,10 @@ import { MobileApiError } from "./mobileApi.server.js";
 // HELD = payment link open, CONFIRMED = paid, COLLECTED = handed over (pickupDesk.server.js). A freed seat is a deleted row.
 export const PICKUP_TYPE = "PICKUP";
 const HOLD_MS = 30 * 60 * 1000;
+// A bank transfer makes the order before the money arrives.
+export const NOT_PAID = ["PENDING", "PARTIALLY_PAID", "EXPIRED", "VOIDED"];
 const STORE = { address1: "Erkrather Str. 343", zip: "40231", city: "Düsseldorf", countryCode: "DE" };
+const STORE_NAME = "DAWAYO Abholung im Geschäft";
 
 export const PICKUP_ITEMS_QUERY = `query MobilePickupItems($ids: [ID!]!, $customerId: ID!) {
   customer(id: $customerId) { firstName lastName }
@@ -29,7 +32,13 @@ export const PICKUP_STATUS_QUERY = `query MobilePickupStatus($id: ID!) {
   draftOrder(id: $id) { id status order { id cancelledAt } }
 }`;
 export const PICKUP_ORDERS_QUERY = `query MobilePickupOrders($ids: [ID!]!) {
-  nodes(ids: $ids) { ... on Order { id name cancelledAt displayFulfillmentStatus } }
+  nodes(ids: $ids) { ... on Order { id name cancelledAt displayFinancialStatus displayFulfillmentStatus } }
+}`;
+export const PICKUP_ADDRESS_MUTATION = `mutation MobilePickupAddress($input: OrderInput!) {
+  orderUpdate(input: $input) { order { id } userErrors { field message } }
+}`;
+export const PICKUP_CHANGE_QUERY = `query MobilePickupChange($id: ID!) {
+  order(id: $id) { id cancelledAt displayFulfillmentStatus note customAttributes { key value } }
 }`;
 export const PICKUP_DELETE_MUTATION = `mutation MobilePickupRelease($input: DraftOrderDeleteInput!) {
   draftOrderDelete(input: $input) { deletedId userErrors { field message } }
@@ -106,6 +115,36 @@ export async function releaseCancelledPickup({ db, shop, orderId }) {
   await db.customerRequest.deleteMany({ where: { shop: { in: getShopAliases(shop) }, type: PICKUP_TYPE, status: "CONFIRMED", orderId } });
 }
 
+const same = (a, b) => String(a || "").trim().toLowerCase() === b.toLowerCase();
+
+/**
+ * Runs on every order webhook. A customer who leaves Shop Pay at the checkout can replace the store's
+ * address with their own, and the warehouse would ship the order. Corrected once per booking,
+ * so an address that staff change on purpose afterwards stays.
+ */
+export async function keepStoreAddress({ db, shop, graphql, payload }) {
+  if (!(payload.note_attributes || []).some(({ name, value }) => name === "DeliveryMethod" && value === "Store Pickup")) return;
+  const address = payload.shipping_address;
+  if (address && same(address.address1, STORE.address1) && same(address.zip, STORE.zip)) return;
+  // Anyone can write that attribute into a web cart, so only our own bookings count.
+  const orderId = `gid://shopify/Order/${payload.id}`;
+  const where = { shop: { in: getShopAliases(shop) }, type: PICKUP_TYPE };
+  let row = await db.customerRequest.findFirst({ where: { ...where, orderId } });
+  if (!row && payload.customer?.id) {
+    // Just paid: the booking does not know its order yet.
+    for (const held of await db.customerRequest.findMany({ where: { ...where, status: "HELD", customerId: `gid://shopify/Customer/${payload.customer.id}` } })) {
+      if ((await checkPayment({ db, shop, graphql, row: held })).orderId === orderId) row = held;
+    }
+  }
+  if (!row || row.payload?.addressFixed) return;
+  if (address?.country_code && address.country_code !== STORE.countryCode) console.warn("[Pickup] A pickup order was paid with a foreign delivery address; check its VAT.");
+  const { orderUpdate } = await queryShopify(graphql, shop, PICKUP_ADDRESS_MUTATION, { input: { id: orderId, shippingAddress: {
+    ...STORE, company: STORE_NAME, firstName: payload.customer?.first_name || "", lastName: payload.customer?.last_name || "Abholung",
+  } } });
+  if (!orderUpdate || orderUpdate.userErrors?.length) throw new MobileApiError(502, "SHOPIFY_UNAVAILABLE", "The pickup address could not be corrected.");
+  await db.customerRequest.updateMany({ where: { id: row.id, type: PICKUP_TYPE }, data: { payload: { ...row.payload, addressFixed: true } } });
+}
+
 // The signed-in customer's paid pickups with the code for the pickup slip.
 async function customerPickups({ db, shop, graphql, customerId }) {
   const rows = await db.customerRequest.findMany({ where: { shop, customerId, type: PICKUP_TYPE }, orderBy: { createdAt: "desc" }, take: 50 });
@@ -120,11 +159,49 @@ async function customerPickups({ db, shop, graphql, customerId }) {
   return { pickups: (nodes || []).filter((order) => order?.id && !order.cancelledAt).map((order) => {
     const { status, payload: { slot, endTime, code, readyAt } } = bookings.get(order.id);
     const [date, time] = slot.split("T");
-    return { orderId: order.id, orderName: order.name, date, time, endTime, code, ready: Boolean(readyAt), collected: status === "COLLECTED" || order.displayFulfillmentStatus === "FULFILLED" };
+    // No slip to show at the counter before the money is there.
+    const awaitingPayment = NOT_PAID.includes(order.displayFinancialStatus);
+    return { orderId: order.id, orderName: order.name, date, time, endTime, code: awaitingPayment ? null : code, awaitingPayment, ready: Boolean(readyAt), collected: status === "COLLECTED" || order.displayFulfillmentStatus === "FULFILLED" };
   }).sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`)) };
 }
 
 const unavailable = (code, message) => new MobileApiError(409, code, message);
+const slotLabel = (date, time, endTime) => `${date.split("-").reverse().join(".")}, ${time}–${endTime} Uhr`;
+
+/** Moves a booked order to another free hour. The slip keeps its code. */
+async function changePickup({ db, shop, graphql, customerId, settings, input, now }) {
+  const mine = { shop, customerId, type: PICKUP_TYPE, status: "CONFIRMED", orderId: String(input.orderId) };
+  const row = await db.customerRequest.findFirst({ where: mine });
+  if (!row) throw new MobileApiError(404, "NOT_FOUND", "Pickup not found.");
+  const { order } = await queryShopify(graphql, shop, PICKUP_CHANGE_QUERY, { id: row.orderId });
+  if (!order || order.cancelledAt || order.displayFulfillmentStatus === "FULFILLED") throw unavailable("NOT_CHANGEABLE", "This pickup can no longer be changed.");
+  let { slot, endTime } = row.payload;
+  if (slot !== `${input.date}T${input.time}`) {
+    const day = pickupDays({ now, settings, booked: await bookedCounts(db, shop, now) }).find(({ date }) => date === input.date);
+    const time = day?.times.find((entry) => entry.time === input.time);
+    if (!time || time.full) throw unavailable("SLOT_UNAVAILABLE", "This pickup time is no longer available.");
+    slot = `${day.date}T${time.time}`; endTime = time.endTime;
+    let moved = false;
+    for (let seat = 0; !moved && seat < settings.capacity; seat++) {
+      try {
+        // createdAt moves along, because bookedCounts only looks at the last 8 days.
+        const { count } = await db.customerRequest.updateMany({ where: { id: row.id, ...mine }, data: { requestKey: `pickup:${shop}:${slot}:${seat}`, createdAt: now, payload: { ...row.payload, slot, endTime, seat } } });
+        if (!count) throw unavailable("NOT_CHANGEABLE", "This pickup can no longer be changed."); // handed over in this moment
+        moved = true;
+      } catch (error) { if (error?.code !== "P2002") throw error; }
+    }
+    if (!moved) throw unavailable("SLOT_UNAVAILABLE", "This pickup time is no longer available.");
+  }
+  // The warehouse reads the time from the order. Written on every call, so trying again repairs a failed write.
+  // shortcut: the shipping line of the order keeps the first time (changing it needs Shopify's order-edit permission), the screens of this app read the attribute.
+  const label = slotLabel(...slot.split("T"), endTime);
+  const { orderUpdate } = await queryShopify(graphql, shop, PICKUP_ADDRESS_MUTATION, { input: {
+    id: order.id, note: (order.note || "").replace(/Abholung im Geschäft: [^\n]*/, `Abholung im Geschäft: ${label}`),
+    customAttributes: order.customAttributes.map(({ key, value }) => ({ key, value: key === "Abholung" ? label : value })),
+  } });
+  if (orderUpdate?.userErrors?.length) throw new MobileApiError(502, "SHOPIFY_UNAVAILABLE", "Pickup checkout is temporarily unavailable.");
+  return customerPickups({ db, shop, graphql, customerId });
+}
 
 export async function customerPickup({ db, shop, request, verify, graphql, input, now = new Date() }) {
   if (input === undefined && new URL(request.url).searchParams.has("mine")) {
@@ -138,6 +215,7 @@ export async function customerPickup({ db, shop, request, verify, graphql, input
 
   const customerId = await requireCustomer(verify, request, shop);
   if (!settings.enabled) throw unavailable("PICKUP_CLOSED", "Store pickup is not available.");
+  if (input.orderId) return changePickup({ db, shop, graphql, customerId, settings, input, now });
   let lines;
   try { lines = normalizeCartLines(input.lines); }
   catch (error) { if (error instanceof CartSyncError) throw new MobileApiError(400, "INVALID_INPUT", "Invalid cart."); throw error; }
@@ -178,13 +256,12 @@ export async function customerPickup({ db, shop, request, verify, graphql, input
 
   let draftOrderId = null;
   try {
-    const [year, month, date] = day.date.split("-");
-    const label = `${date}.${month}.${year}, ${time.time}–${time.endTime} Uhr`;
+    const label = slotLabel(day.date, time.time, time.endTime);
     const { draftOrderCreate } = await queryShopify(graphql, shop, PICKUP_CREATE_MUTATION, { input: {
       purchasingEntity: { customerId },
       lineItems: lines.map((line) => ({ ...line, customAttributes: [{ key: "_dawayo_checkout", value: input.reference }] })),
       // The store's own address: nothing is shipped, and German VAT applies.
-      shippingAddress: { ...STORE, company: "DAWAYO Abholung im Geschäft", firstName: customer?.firstName || "", lastName: customer?.lastName || "Abholung" },
+      shippingAddress: { ...STORE, company: STORE_NAME, firstName: customer?.firstName || "", lastName: customer?.lastName || "Abholung" },
       shippingLine: { title: `Abholung im Geschäft: ${label}`, priceWithCurrency: { amount: "0.00", currencyCode: "EUR" } },
       customAttributes: [{ key: "DeliveryMethod", value: "Store Pickup" }, { key: "Abholung", value: label }],
       note: `Abholung im Geschäft: ${label}`,

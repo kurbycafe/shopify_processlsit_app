@@ -10,7 +10,7 @@ import { createSubscription } from "./subscriptionService.server.js";
 import { issueCustomerOrderInvoice } from "./invoiceService.server.js";
 import { syncOdooArrivals } from "./arrivalsSync.server.js";
 
-async function graphql(shop, query, variables, maxRetries, apiVersion) {
+export async function graphql(shop, query, variables, maxRetries, apiVersion) {
   let phase = "offline-session";
   try {
     const admin = await offlineAdmin(shop);

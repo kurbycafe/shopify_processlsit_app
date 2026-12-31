@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequestCoalescer } from '../app/services/requestCoalescer.js';
-import { getDashboardData } from '../app/services/dashboardData.server.js';
+import { countOpenOrders, getDashboardData } from '../app/services/dashboardData.server.js';
 test('maintenance shares in-flight work per shop, expires, and isolates tenants', async () => {
  let now = 0, calls = 0, release;
  const run = createRequestCoalescer({ ttlMs: 20, now: () => now });
@@ -19,6 +19,10 @@ test('failed and incomplete maintenance can retry; cache remains bounded', async
  assert.equal(await run('a', () => 'ok'), 'ok');
  await run('b', () => 'bad', () => false);
  assert.equal(await run('b', () => 'retried'), 'retried');
+});
+test('the menu count is the number of open orders, and nothing when Shopify does not answer', async () => {
+  assert.equal(await countOpenOrders({ graphql: async () => Response.json({ data: { ordersCount: { count: 141 } } }) }), 141);
+  assert.equal(await countOpenOrders({ graphql: async () => { throw new Error('down'); } }), null);
 });
 test('dashboard starts all independent reads before awaiting any result and preserves data', async () => {
  const started = []; const releases = [];
