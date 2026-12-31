@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { localizedNotification } from "../utils/notificationTexts.js";
 import { mapWithConcurrency } from "../utils/concurrency.js";
 import { dispatchGuestNotices } from "./mobileGuestPush.server.js";
 import { MobileApiError } from "./mobileApi.server.js";
@@ -30,7 +31,7 @@ export async function queueCustomerNotification({ db, shop, customerId, eventKey
 }
 
 function publicNotification(row, language) {
-  const content = row.payload.translations?.[language] || row.payload;
+  const content = localizedNotification(row.payload, language);
   return { id: row.id, title: content.title, body: content.body, category: row.payload.category,
     target: row.payload.target, read: row.status === "READ", createdAt: row.createdAt };
 }
@@ -153,7 +154,7 @@ export async function dispatchMobileNotifications({
         const active=parts.length===3 && await db.customerRequest.findFirst({where:{id:parts[1],shop,customerId:job.customerId,type:'CART_REMINDER',status:'NOTIFIED',payload:{path:['cycle'],equals:parts[2]}}});
         if (!active) { await finish('SKIPPED',{attempts}); return; }
       }
-      const content = message.payload.translations?.[live.payload.language] || message.payload;
+      const content = localizedNotification(message.payload, live.payload.language);
       const providerId = await send({ token: live.payload.token, notificationId: message.id, customerId: job.customerId, category: message.payload.category, title: content.title, body: content.body });
       await finish("SENT", { attempts, providerId, sentAt: now.toISOString() });
     } catch (error) {
