@@ -5,6 +5,7 @@ import prisma from "../db.server";
 import { sendCancellationAlertOnce } from "../services/cancellationAlertService.server.js";
 import { detectOrderCancellationStatus } from "../utils/cancellationDetector.js";
 import { autoIssueInvoiceOnFulfillment } from "../services/invoiceService.server.js";
+import { releaseCancelledPickup } from "../services/storePickup.server.js";
 import { waitUntil } from "@vercel/functions";
 
 export const action = async ({ request }) => {
@@ -139,6 +140,12 @@ export const action = async ({ request }) => {
   } catch (err) {
     processingFailed = true;
     console.error(`[Webhook ${topic}] Error processing cancellation check for ${orderName}:`, err.message);
+  }
+
+  // A store pickup that is refunded before the handover: its slip ends and its hour is free again.
+  if (payload.financial_status === "refunded" && !payload.fulfillment_status) {
+    try { await releaseCancelledPickup({ db: prisma, shop, orderId: orderGid }); }
+    catch { processingFailed = true; }
   }
 
   try {

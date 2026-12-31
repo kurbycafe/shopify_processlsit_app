@@ -78,6 +78,9 @@ const ProductAttributesPanel = lazy(() =>
     default: m.ProductAttributesPanel,
   }))
 );
+const PickupPanel = lazy(() =>
+  import("../components/appManagement/PickupPanel.jsx").then((m) => ({ default: m.PickupPanel }))
+);
 const ShippingPanel = lazy(() =>
   import("../components/appManagement/ShippingPanel.jsx").then((m) => ({ default: m.ShippingPanel }))
 );
@@ -1059,6 +1062,7 @@ export default function AppManagementPage() {
               storeHours={storeHours}
               tickers={tickers}
             />
+            <PickupPanel key={JSON.stringify(config.pickup)} fetcher={fetcher} isSubmitting={isSubmitting} pickup={config.pickup} />
           </LazyTabPanel>
         )}
 

@@ -10,6 +10,8 @@ import { queueOrderPush, queueSupportReplyPush, queueInspectionPush, saveMobileR
 import { createPushCampaign, expandPushCampaigns, retryPushDelivery, batchRetryPushDelivery, listPushAdmin } from "../app/services/mobilePushAdmin.server.js";
 import { authorizePushWorker } from "../app/services/mobilePushWorkerAuth.server.js";
 import { customerCartReminder, checkCartReminders } from '../app/services/cartReminders.server.js';
+import { markReady } from "../app/services/pickupDesk.server.js";
+import { queueFulfillmentPush } from "../app/services/mobileNotificationEvents.server.js";
 
 const shop = "dawayo.myshopify.com", owner = "gid://shopify/Customer/1", other = "gid://shopify/Customer/2";
 const now = new Date("2026-10-26T12:00:00Z");
@@ -513,4 +515,47 @@ test("an over-limit notification does not block waiting push jobs", async () => 
   await dispatchMobileNotifications({ db, shop, configured: true, send: async () => assert.fail("No real push") });
   assert.ok(attemptedPending > 0);
   assert.equal(updates.find(update => update.where.id === issue.id).data.payload.expansionError, "DEVICE_LIMIT");
+});
+
+const pickupOrder = "gid://shopify/Order/41";
+async function pickupDesk(push = {}) {
+  const memoryDb = memory(), { db } = memoryDb;
+  await db.customerRequest.upsert({ where: { requestKey: "seat" }, update: {}, create: { shop, customerId: owner, type: "PICKUP", requestKey: "seat", status: "CONFIRMED", orderId: pickupOrder, payload: { slot: "2026-10-27T13:00", endTime: "14:00", code: "012345678901" } } });
+  const graphql = async () => ({ data: { order: { id: pickupOrder, name: "#1041", cancelledAt: null, displayFinancialStatus: "PAID", displayFulfillmentStatus: "UNFULFILLED", currentSubtotalLineItemsQuantity: 1, customer: null, lineItems: { nodes: [] } } } });
+  return { ...memoryDb, ready: () => markReady({ db, shop, graphql, code: "012345678901", now, push: { configured: true, now: new Date(+now + 1000), ...push } }) };
+}
+
+test("a packed pickup order tells the customer once, in the language of the phone", async () => {
+  const sent = [], { db, rows, ready } = await pickupDesk({ send: async message => { sent.push(message); return "provider"; } });
+  await consent(db); await register(db, { ...identity, language: "de" });
+  const first = await ready();
+  assert.deepEqual([first.ready, first.notified], [true, "sent"]);
+  assert.deepEqual([sent[0].title, sent[0].body], ["Bereit zur Abholung", "Ihre Bestellung #1041 liegt bereit. Abholzeit: Di., 27. Oktober, 13:00–14:00 Uhr"]);
+  await ready();
+  assert.equal(sent.length, 1);
+  assert.equal(rows.find(row => row.type === "PICKUP").payload.readyAt, now.toISOString());
+  const inbox = await customerNotificationInbox({ db, shop, customerId: owner, request: new Request("https://localhost/?lang=ja") });
+  assert.deepEqual(inbox.notifications.map(({ title, target }) => [title, target]), [["受け取り準備完了", { type: "order", id: pickupOrder }]]);
+});
+
+test("staff learn when the ready notice did not reach the phone", async () => {
+  const off = await pickupDesk({ send: async () => assert.fail("no consent") });
+  assert.deepEqual([(await off.ready()).notified, off.rows.find(row => row.type === "PICKUP").payload.readyAt], ["off", now.toISOString()]);
+  const failing = await pickupDesk({ send: async () => { throw Object.assign(new Error(), { code: "messaging/server-unavailable" }); } });
+  await consent(failing.db); await register(failing.db);
+  assert.equal((await failing.ready()).notified, "inbox");
+});
+
+test("a pickup marked fulfilled in Shopify is not announced as shipped", async () => {
+  const { db, rows } = await pickupDesk(); await consent(db);
+  const notices = () => rows.filter(row => row.type === "MOBILE_NOTIFICATION").length;
+  const fulfill = async number => {
+    const id = `gid://shopify/Order/${number}`, fulfillment = { id: number, order_id: number, status: "success" };
+    await queueOrderPush({ db, shop, topic: "orders/updated", now, payload: { id: number, name: `#${number}`, customer: { id: 1 }, fulfillments: [fulfillment] } });
+    await queueFulfillmentPush({ db, shop, payload: fulfillment, admin: { graphql: async () => ({ json: async () => ({ data: { order: { id, name: `#${number}`, customer: { id: owner } } } }) }) } });
+  };
+  await fulfill(41);
+  assert.equal(notices(), 0);
+  await fulfill(42);
+  assert.ok(notices() > 0, "parcels are still announced");
 });

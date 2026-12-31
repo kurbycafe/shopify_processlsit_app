@@ -10,12 +10,12 @@ import { createSubscription } from "./subscriptionService.server.js";
 import { issueCustomerOrderInvoice } from "./invoiceService.server.js";
 import { syncOdooArrivals } from "./arrivalsSync.server.js";
 
-async function graphql(shop, query, variables) {
+async function graphql(shop, query, variables, maxRetries, apiVersion) {
   let phase = "offline-session";
   try {
     const admin = await offlineAdmin(shop);
     phase = "admin-query";
-    return await executeGraphQLWithRetry(admin, query, variables);
+    return await executeGraphQLWithRetry(admin, query, variables, maxRetries, apiVersion);
   } catch (error) {
     forgetOfflineAdmin(shop);
     // Log only a bounded classification; upstream messages can contain secrets.

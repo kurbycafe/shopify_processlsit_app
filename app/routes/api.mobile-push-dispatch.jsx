@@ -6,6 +6,7 @@ import { drainInspectionOutbox } from "../services/inspectionPushOutbox.server.j
 import { dispatchMobileNotifications } from "../services/mobileNotificationQueue.server.js";
 import { checkPriceAlerts } from '../services/priceAlerts.server.js';
 import { checkCartReminders } from '../services/cartReminders.server.js';
+import { releaseExpiredPickups } from '../services/storePickup.server.js';
 import { unauthenticated } from '../shopify.server.js';
 import { executeGraphQLWithRetry } from '../utils/shopifyApi.js';
 
@@ -19,6 +20,7 @@ export const loader = async ({ request }) => {
     try { await expandPushCampaigns({ db, shop }); } catch { console.warn("[Push campaigns] Expansion temporarily unavailable"); }
     try { await checkCartReminders({db,shop,limit:50}); } catch { console.warn('[Cart reminders] Monitoring temporarily unavailable'); }
     try { const {admin}=await unauthenticated.admin(shop); await checkPriceAlerts({db,shop,limit:20,graphql:(_shop,query,variables)=>executeGraphQLWithRetry(admin,query,variables)}); } catch { console.warn('[Price alerts] Monitoring temporarily unavailable'); }
+    try { const {admin}=await unauthenticated.admin(shop); await releaseExpiredPickups({db,shop,graphql:(_shop,query,variables)=>executeGraphQLWithRetry(admin,query,variables)}); } catch { console.warn('[Store pickup] Monitoring temporarily unavailable'); }
     return Response.json(result, { status: result.configured ? 200 : 503, headers });
   } catch { return Response.json({ success: false }, { status: 503, headers }); }
 };

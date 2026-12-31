@@ -64,6 +64,23 @@ test("order update retries invoice failure while independently processing a canc
   assert.equal(invoices, 1); assert.equal(alerts, 1);
 });
 
+test("only a full refund before the handover ends a store pickup", async () => {
+  const run = async (order, releaseCancelledPickup) => (await loadAction("webhooks.orders.updated.jsx", {
+    authenticate: { webhook: async () => ({ shop: "s.myshopify.com", topic: "orders/updated", payload: { id: 7, ...order } }) },
+    unauthenticated: { admin: async () => ({}) },
+    prisma: { inspectionRecord: { findUnique: async () => null } },
+    autoIssueInvoiceOnFulfillment: async () => null,
+    detectOrderCancellationStatus,
+    releaseCancelledPickup,
+  })({ request: {} })).status;
+  const released = [], release = async ({ orderId }) => { released.push(orderId); };
+  for (const order of [{ financial_status: "paid" }, { financial_status: "partially_refunded" }, { financial_status: "refunded", fulfillment_status: "fulfilled" }]) assert.equal(await run(order, release), 200);
+  assert.deepEqual(released, []);
+  assert.equal(await run({ financial_status: "refunded" }, release), 200);
+  assert.deepEqual(released, ["gid://shopify/Order/7"]);
+  assert.equal(await run({ financial_status: "refunded" }, async () => { throw new Error("database unavailable"); }), 503);
+});
+
 test("order update acknowledges normal order with 200 even when admin client is unavailable", async () => {
   const action = loadAction("webhooks.orders.updated.jsx", {
     authenticate: { webhook: async () => ({ shop: "s.myshopify.com", topic: "orders/updated", payload: { id: 99, tags: "some_tag" } }) },

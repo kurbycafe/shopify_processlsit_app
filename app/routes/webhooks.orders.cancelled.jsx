@@ -2,6 +2,7 @@ import db from "../db.server.js";
 import { queueOrderPush } from "../services/mobileNotificationEvents.server.js";
 import { dispatchMobileNotifications } from "../services/mobileNotificationQueue.server.js";
 import { authenticate } from "../shopify.server";
+import { releaseCancelledPickup } from "../services/storePickup.server.js";
 import { sendCancellationAlertOnce } from "../services/cancellationAlertService.server.js";
 
 export const action = async ({ request }) => {
@@ -19,6 +20,8 @@ export const action = async ({ request }) => {
     }
   } catch { pushFailed = true; }
   const orderGid = `gid://shopify/Order/${payload.id}`;
+  try { await releaseCancelledPickup({ db, shop, orderId: orderGid }); }
+  catch { pushFailed = true; }
   const orderName = payload.name || `Order ${payload.id}`;
   const cancelledAt = payload.cancelled_at ? new Date(payload.cancelled_at) : new Date();
 

@@ -1,6 +1,7 @@
 import { CartSyncError, readCartSnapshot, writeCartSnapshot } from "./cartSync.server.js";
 import { customerSupportMessage } from "./customerConversation.server.js";
 import { customerCartReminder } from './cartReminders.server.js';
+import { customerPickup } from "./storePickup.server.js";
 import { customerPriceAlerts } from './priceAlerts.server.js';
 import { customerReferral } from './customerReferral.server.js';
 import { couponDetails } from './couponDetails.server.js';
@@ -153,6 +154,7 @@ export function createCustomerResolver({ db, verify, graphql, customerQuery, res
     }
   }
   if (resource === 'cart-reminder') return customerCartReminder({db,shop,request,verify,input:request.method==='GET'?undefined:await readJsonPayload(request,12000)});
+  if (resource === "pickup") return customerPickup({ db, shop, request, verify, graphql, input: request.method === "GET" ? undefined : await readJsonPayload(request, 16000) });
   if (resource === 'price-alerts') return customerPriceAlerts({db,shop,request,verify,graphql,input:request.method === 'GET' ? undefined : await readJsonPayload(request,2048)});
   if (resource === 'referral') return customerReferral({db,shop,request,verify,input:request.method === 'GET' ? undefined : await readJsonPayload(request,2048)});
   if (resource === 'coupon-details') return couponDetails({ shop, request, verify, graphql, input: await readJsonPayload(request, 8192) });

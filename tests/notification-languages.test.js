@@ -12,7 +12,7 @@ function fakeDb(records = {}) {
     customerNotificationPreference: { findUnique: async () => ({ pushEnabled: true, orderUpdates: true }) },
     customerRequest: {
       findUnique: async () => ({ payload: { supportReplies: true, restockUpdates: true } }),
-      findFirst: async () => records.support || null,
+      findFirst: async ({ where }) => where.type === "PICKUP" ? null : records.support || null,
       findMany: async () => records.restock || [],
       updateMany: async () => ({ count: 1 }),
       upsert: async ({ create }) => { rows.push({ id: `n${rows.length}`, ...create }); return rows.at(-1); },

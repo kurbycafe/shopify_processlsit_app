@@ -1,10 +1,10 @@
-export async function executeGraphQLWithRetry(admin, query, variables = {}, maxRetries = 3) {
+export async function executeGraphQLWithRetry(admin, query, variables = {}, maxRetries = 3, apiVersion = undefined) {
   let attempt = 0;
   let delay = 500;
 
   while (attempt <= maxRetries) {
     try {
-      const response = await admin.graphql(query, { variables });
+      const response = await admin.graphql(query, apiVersion ? { variables, apiVersion } : { variables });
       if (response?.status === 429 && attempt < maxRetries) {
         const retryAfterSec = Number(response.headers?.get?.("Retry-After"));
         const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : delay;
