@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { berlinClock, normalizePickupSettings, nrwHolidays, parsePickupForm, pickupDays } from "../app/utils/pickupSlots.js";
+import { berlinClock, normalizePickupSettings, nrwHolidays, parsePickupForm, pickupDays, pickupLabel, pickupSortKey } from "../app/utils/pickupSlots.js";
 
 const settings = normalizePickupSettings({ enabled: true });
 // Berlin wall-clock time in winter (UTC+1).
@@ -66,4 +66,13 @@ test("settings are off by default and the admin form rejects typing mistakes", (
   assert.match(parsePickupForm({ ...form, closedDates: "2026-02-30" }).error, /2026-02-30/);
   assert.match(parsePickupForm({ ...form, salePeriods: "2027-01-20 ~ 2027-01-10" }).error, /세일/);
   assert.match(parsePickupForm({ ...form, capacity: "0" }).error, /1~100/);
+});
+
+test("a pickup order is recognised by what the booking wrote on it", () => {
+  const label = "07.01.2027, 18:00–19:00 Uhr";
+  assert.equal(pickupLabel({ customAttributes: [{ key: "DeliveryMethod", value: "Store Pickup" }, { key: "Abholung", value: label }] }), label);
+  assert.equal(pickupLabel({ shippingMethod: `Abholung im Geschäft: ${label}` }), label);
+  for (const shipped of [undefined, {}, { shippingMethod: "DHL Standard" }, { customAttributes: [{ key: "sold_out_action", value: "refund" }] }]) assert.equal(pickupLabel(shipped), null);
+  const labels = ["07.01.2027, 18:00–19:00 Uhr", "31.12.2026, 10:00–11:00 Uhr", "07.01.2027, 09:00–10:00 Uhr"];
+  assert.deepEqual(labels.sort((a, b) => pickupSortKey(a).localeCompare(pickupSortKey(b))).map((entry) => entry.slice(0, 17)), ["31.12.2026, 10:00", "07.01.2027, 09:00", "07.01.2027, 18:00"]);
 });

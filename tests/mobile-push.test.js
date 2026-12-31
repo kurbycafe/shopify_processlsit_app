@@ -10,7 +10,7 @@ import { queueOrderPush, queueSupportReplyPush, queueInspectionPush, saveMobileR
 import { createPushCampaign, expandPushCampaigns, retryPushDelivery, batchRetryPushDelivery, listPushAdmin } from "../app/services/mobilePushAdmin.server.js";
 import { authorizePushWorker } from "../app/services/mobilePushWorkerAuth.server.js";
 import { customerCartReminder, checkCartReminders } from '../app/services/cartReminders.server.js';
-import { markReady } from "../app/services/pickupDesk.server.js";
+import { markReady, remindPickups } from "../app/services/pickupDesk.server.js";
 import { queueFulfillmentPush } from "../app/services/mobileNotificationEvents.server.js";
 
 const shop = "dawayo.myshopify.com", owner = "gid://shopify/Customer/1", other = "gid://shopify/Customer/2";
@@ -536,6 +536,24 @@ test("a packed pickup order tells the customer once, in the language of the phon
   assert.equal(rows.find(row => row.type === "PICKUP").payload.readyAt, now.toISOString());
   const inbox = await customerNotificationInbox({ db, shop, customerId: owner, request: new Request("https://localhost/?lang=ja") });
   assert.deepEqual(inbox.notifications.map(({ title, target }) => [title, target]), [["受け取り準備完了", { type: "order", id: pickupOrder }]]);
+});
+
+test("a pickup is announced once in the hour before, and once when its time has passed", async () => {
+  const { db, rows } = await pickupDesk(); await consent(db);
+  let order = { id: pickupOrder, name: "#1041", cancelledAt: null, displayFinancialStatus: "PENDING", displayFulfillmentStatus: "UNFULFILLED" };
+  const titles = () => rows.filter(row => row.type === "MOBILE_NOTIFICATION").map(row => row.payload.title);
+  const at = time => remindPickups({ db, shop, graphql: async () => ({ data: { nodes: [order] } }), now: new Date(`${time}:00+01:00`) });
+  await at("2026-10-27T11:55"); await at("2026-10-26T12:30"); await at("2026-10-27T13:30");
+  assert.deepEqual(titles(), [], "too early, the day before, or already there");
+  await at("2026-10-27T12:30");
+  assert.deepEqual(titles(), [], "nobody is called in for an unpaid order");
+  order = { ...order, displayFinancialStatus: "PAID" };
+  await at("2026-10-27T12:30"); await at("2026-10-27T12:35");
+  assert.deepEqual(titles(), ["곧 픽업 시간입니다"]);
+  assert.match(rows.at(-1).payload.translations.de.body, /#1041: Di\., 27\. Oktober, 13:00–14:00 Uhr/);
+  await at("2026-10-27T14:00"); await at("2026-10-27T18:00"); await at("2026-10-28T09:00");
+  assert.deepEqual(titles(), ["곧 픽업 시간입니다", "주문이 매장에서 기다리고 있어요"]);
+  await assert.rejects(remindPickups({ db, shop, graphql: async () => ({ errors: [{ message: "down" }] }), now: new Date("2026-10-27T15:00:00+01:00") }));
 });
 
 test("staff learn when the ready notice did not reach the phone", async () => {

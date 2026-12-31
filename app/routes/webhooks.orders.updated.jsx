@@ -5,7 +5,8 @@ import prisma from "../db.server";
 import { sendCancellationAlertOnce } from "../services/cancellationAlertService.server.js";
 import { detectOrderCancellationStatus } from "../utils/cancellationDetector.js";
 import { autoIssueInvoiceOnFulfillment } from "../services/invoiceService.server.js";
-import { releaseCancelledPickup } from "../services/storePickup.server.js";
+import { keepStoreAddress, releaseCancelledPickup } from "../services/storePickup.server.js";
+import { executeGraphQLWithRetry } from "../utils/shopifyApi.js";
 import { waitUntil } from "@vercel/functions";
 
 export const action = async ({ request }) => {
@@ -147,6 +148,9 @@ export const action = async ({ request }) => {
     try { await releaseCancelledPickup({ db: prisma, shop, orderId: orderGid }); }
     catch { processingFailed = true; }
   }
+
+  try { await keepStoreAddress({ db: prisma, shop, payload, graphql: (_shop, document, variables) => executeGraphQLWithRetry(adminClient, document, variables) }); }
+  catch { processingFailed = true; }
 
   try {
     await queueOrderPush({ db: prisma, shop, payload, topic });

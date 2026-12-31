@@ -9,7 +9,7 @@ function loadAction(filename, dependencies) {
   const source = readFileSync(new URL(`../app/routes/${filename}`, import.meta.url), "utf8")
     .replace(/^import[\s\S]*?;\r?\n/gm, "")
     .replace("export const action", "const action");
-  return new Script(`${source}\naction`).runInContext(createContext({ Response, Date, db: {}, queueOrderPush: async () => {}, queueRestockPush: async () => ({ more: false }), console: { log() {}, warn() {}, error() {} }, ...dependencies }));
+  return new Script(`${source}\naction`).runInContext(createContext({ Response, Date, db: {}, queueOrderPush: async () => {}, keepStoreAddress: async () => {}, queueRestockPush: async () => ({ more: false }), console: { log() {}, warn() {}, error() {} }, ...dependencies }));
 }
 
 test("inventory webhook responds 503 for API and dispatch failures so Shopify can retry", async () => {
@@ -79,6 +79,19 @@ test("only a full refund before the handover ends a store pickup", async () => {
   assert.equal(await run({ financial_status: "refunded" }, release), 200);
   assert.deepEqual(released, ["gid://shopify/Order/7"]);
   assert.equal(await run({ financial_status: "refunded" }, async () => { throw new Error("database unavailable"); }), 503);
+});
+
+test("a pickup address that cannot be corrected is retried", async () => {
+  const run = async (keepStoreAddress) => (await loadAction("webhooks.orders.updated.jsx", {
+    authenticate: { webhook: async () => ({ shop: "s.myshopify.com", topic: "orders/updated", payload: { id: 7 } }) },
+    unauthenticated: { admin: async () => ({}) },
+    prisma: { inspectionRecord: { findUnique: async () => null } },
+    autoIssueInvoiceOnFulfillment: async () => null,
+    detectOrderCancellationStatus,
+    keepStoreAddress,
+  })({ request: {} })).status;
+  assert.equal(await run(async ({ payload }) => assert.equal(payload.id, 7)), 200);
+  assert.equal(await run(async () => { throw new Error("Shopify unavailable"); }), 503);
 });
 
 test("order update acknowledges normal order with 200 even when admin client is unavailable", async () => {

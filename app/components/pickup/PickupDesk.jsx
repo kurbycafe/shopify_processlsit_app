@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useFetcher } from "react-router";
-import { Badge, Banner, BlockStack, Button, Card, InlineStack, Text, TextField } from "@shopify/polaris";
+import { useFetcher, useNavigate } from "react-router";
+import { Badge, Banner, BlockStack, Box, Button, ButtonGroup, Card, Checkbox, IndexTable, InlineStack, Text, TextField } from "@shopify/polaris";
 import { useAppFeedback } from "../common/AppFeedback.jsx";
 import AppEmptyState from "../common/AppEmptyState.jsx";
 import { playErrorBuzz, playSuccessBeep } from "../../utils/audioFeedback.js";
@@ -8,8 +8,8 @@ import { customerOrderLink } from "../../utils/customerOrderLink.js";
 import CameraScanModal from "./CameraScanModal.jsx";
 
 const dayLabel = (date) => new Date(`${date}T12:00:00Z`).toLocaleDateString("ko-KR", { month: "long", day: "numeric", weekday: "short", timeZone: "UTC" });
-const collectedLabel = ({ collectedAt, collectedBy }) => [
-  collectedAt && new Date(collectedAt).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Berlin" }), collectedBy,
+const collectedLabel = ({ collectedAt, collectedBy, idChecked }) => [
+  collectedAt && new Date(collectedAt).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Berlin" }), collectedBy, idChecked && "신분증 확인함",
 ].filter(Boolean).join(" · ");
 
 const focusField = (box) => box.current?.querySelector("input")?.focus();
@@ -24,12 +24,14 @@ const NOTICE_RESULT = {
 
 function PickupBadge({ pickup }) {
   if (pickup.collected) return <Badge tone="success">수령 완료</Badge>;
+  if (pickup.awaitingPayment) return <Badge tone="warning">입금 대기</Badge>;
   if (pickup.blocked) return <Badge tone="critical">확인 필요</Badge>;
   return pickup.ready ? <Badge tone="info">준비 완료</Badge> : <Badge tone="attention">준비 전</Badge>;
 }
 
 function PickupResult({ pickup, shop, busy, onReady, onCollect, onUndo, onClose }) {
   const shopifyUrl = customerOrderLink(shop, pickup)?.url;
+  const [idChecked, setIdChecked] = useState(false);
   return (
     <Card>
       <BlockStack gap="400">
@@ -42,11 +44,12 @@ function PickupResult({ pickup, shop, busy, onReady, onCollect, onUndo, onClose 
         </InlineStack>
         <Text as="p" variant="bodyLg">{[pickup.customer, dayLabel(pickup.date), `${pickup.time}–${pickup.endTime}`].filter(Boolean).join(" · ")}</Text>
         {pickup.blocked && !pickup.justCollected && <Banner tone="critical" title={pickup.blocked}>{pickup.collected && <p>{collectedLabel(pickup)}</p>}</Banner>}
-        {pickup.justCollected && <Banner tone="success" title="수령 완료로 저장했습니다"><p>Shopify에서도 이 주문을 처리 완료로 바꿔 주세요. 고객에게 배송 메일을 보내는 체크는 끄세요.</p></Banner>}
+        {pickup.justCollected && <Banner tone="success" title="수령 완료로 저장했습니다"><p>{pickup.shopifyFulfilled ? "Shopify 주문도 처리 완료로 바꿨습니다." : pickup.shopifyPending ? "Shopify가 응답하지 않아 주문의 처리 완료는 몇 분 안에 자동으로 다시 시도합니다." : "Shopify에서도 이 주문을 처리 완료로 바꿔 주세요. 고객에게 배송 메일을 보내는 체크는 끄세요."}</p></Banner>}
         {pickup.notified && <Banner tone={NOTICE_RESULT[pickup.notified][0]} title="준비 완료로 저장했습니다"><p>{NOTICE_RESULT[pickup.notified][1]}</p></Banner>}
         {pickup.hasAlcohol && !pickup.blocked && (
           <Banner tone="warning" title="주류가 들어 있습니다. 신분증으로 나이를 확인하세요">
             <p>맥주·와인은 만 16세, 소주 같은 증류주는 만 18세부터 받을 수 있습니다.</p>
+            <Checkbox label="신분증 확인함 (수령 기록에 남습니다)" checked={idChecked} onChange={setIdChecked} />
           </Banner>
         )}
         <BlockStack gap="200">
@@ -61,7 +64,7 @@ function PickupResult({ pickup, shop, busy, onReady, onCollect, onUndo, onClose 
           ))}
         </BlockStack>
         <InlineStack gap="200">
-          {!pickup.blocked && <Button variant="primary" size="large" loading={busy} onClick={onCollect}>수령 완료</Button>}
+          {!pickup.blocked && <Button variant="primary" size="large" loading={busy} disabled={pickup.hasAlcohol && !idChecked} onClick={() => onCollect(idChecked)}>수령 완료</Button>}
           {!pickup.blocked && !pickup.ready && <Button size="large" disabled={busy} onClick={onReady}>준비 완료 알리기</Button>}
           {shopifyUrl && <Button size="large" url={shopifyUrl} target="_blank">Shopify에서 주문 열기</Button>}
           {pickup.collected && <Button size="large" variant="tertiary" disabled={busy} onClick={onUndo}>수령 완료 되돌리기</Button>}
@@ -71,25 +74,44 @@ function PickupResult({ pickup, shop, busy, onReady, onCollect, onUndo, onClose 
   );
 }
 
-function PickupList({ title, pickups, today, onOpen }) {
-  if (!pickups.length) return null;
+const HEADINGS = [{ title: "픽업 시간" }, { title: "주문" }, { title: "고객" }, { title: "수량" }, { title: "상태" }, { title: "수령 기록" }, { title: "열기", hidden: true }];
+
+/** Every pickup in one table. Packing lists and documents stay on the Lieferschein page, which has its own pickup filter. */
+function PickupTable({ today, waiting, collected, onOpen }) {
+  const [shown, setShown] = useState("waiting");
+  const navigate = useNavigate();
+  const lists = { waiting, collected, all: [...waiting, ...collected] };
+  const tabs = [["waiting", "대기 중"], ["collected", "수령 완료 · 30일"], ["all", "전체"]];
   return (
-    <Card>
-      <BlockStack gap="300">
-        <Text as="h2" variant="headingMd">{title} ({pickups.length})</Text>
-        {pickups.map((pickup) => (
-          <InlineStack key={pickup.id} align="space-between" blockAlign="center" gap="300">
-            <BlockStack>
-              <Text as="span" fontWeight="semibold">{pickup.date !== today && `${dayLabel(pickup.date)} `}{pickup.time}–{pickup.endTime} · {pickup.orderName}</Text>
-              <Text as="span" tone="subdued">{[pickup.customer, `${pickup.itemCount}개`, pickup.collected && `수령 ${collectedLabel(pickup)}`].filter(Boolean).join(" · ")}</Text>
-            </BlockStack>
-            <InlineStack gap="200" blockAlign="center">
-              {!pickup.collected && <PickupBadge pickup={pickup} />}
-              <Button onClick={() => onOpen(pickup.id)} accessibilityLabel={`${pickup.orderName} 열기`}>열기</Button>
-            </InlineStack>
+    <Card padding="0">
+      <Box padding="400">
+        <InlineStack align="space-between" blockAlign="center" gap="300">
+          <Text as="h2" variant="headingMd">픽업 내역</Text>
+          <InlineStack gap="300" blockAlign="center">
+            <ButtonGroup variant="segmented">
+              {tabs.map(([key, label]) => <Button key={key} pressed={shown === key} onClick={() => setShown(key)}>{`${label} (${lists[key].length})`}</Button>)}
+            </ButtonGroup>
+            <Button variant="plain" onClick={() => navigate("/app/lieferschein?region=PICKUP")}>납품서에서 보기</Button>
           </InlineStack>
+        </InlineStack>
+      </Box>
+      <IndexTable selectable={false} itemCount={lists[shown].length} resourceName={{ singular: "픽업", plural: "픽업" }} headings={HEADINGS}
+        emptyState={<Box padding="400"><Text as="p" tone="subdued" alignment="center">여기에 해당하는 픽업 주문이 없습니다.</Text></Box>}>
+        {lists[shown].map((pickup, index) => (
+          <IndexTable.Row id={pickup.id} key={pickup.id} position={index} tone={!pickup.collected && pickup.date < today ? "critical" : undefined}>
+            <IndexTable.Cell>
+              <Text as="span" fontWeight="semibold">{pickup.date === today ? "오늘" : dayLabel(pickup.date)} {pickup.time}–{pickup.endTime}</Text>
+              {!pickup.collected && pickup.date < today && <Text as="p" tone="critical" variant="bodySm">아직 안 찾아감</Text>}
+            </IndexTable.Cell>
+            <IndexTable.Cell>{pickup.orderName}</IndexTable.Cell>
+            <IndexTable.Cell>{pickup.customer || "-"}</IndexTable.Cell>
+            <IndexTable.Cell>{pickup.itemCount}개</IndexTable.Cell>
+            <IndexTable.Cell><PickupBadge pickup={pickup} /></IndexTable.Cell>
+            <IndexTable.Cell>{pickup.collected ? collectedLabel(pickup) : "-"}</IndexTable.Cell>
+            <IndexTable.Cell><Button onClick={() => onOpen(pickup.id)} accessibilityLabel={`${pickup.orderName} 열기`}>열기</Button></IndexTable.Cell>
+          </IndexTable.Row>
         ))}
-      </BlockStack>
+      </IndexTable>
     </Card>
   );
 }
@@ -134,11 +156,10 @@ export default function PickupDesk({ today, waiting, collected, shop, error, onR
   }, []);
 
   const undo = async () => {
-    const yes = await confirm({ title: `${pickup.orderName} 수령 완료 되돌리기`, message: "이 주문을 다시 '수령 대기'로 돌립니다. 상품을 아직 내주지 않았을 때만 누르세요.", confirmLabel: "대기로 돌리기", cancelLabel: "닫기", destructive: true });
+    const yes = await confirm({ title: `${pickup.orderName} 수령 완료 되돌리기`, message: `이 주문을 다시 '수령 대기'로 돌립니다. 상품을 아직 내주지 않았을 때만 누르세요.${pickup.shopifyFulfilled ? " Shopify의 처리 완료도 취소합니다. 이미 발행된 송장 번호는 그대로 남습니다." : ""}`, confirmLabel: "대기로 돌리기", cancelLabel: "닫기", destructive: true });
     if (yes) send("undo", { id: pickup.id });
   };
 
-  const past = waiting.filter(({ date }) => date < today);
   return (
     <BlockStack gap="400">
       <Card>
@@ -151,13 +172,10 @@ export default function PickupDesk({ today, waiting, collected, shop, error, onR
       </Card>
       {cameraError && <Banner tone="warning" title="카메라를 켜지 못했습니다" onDismiss={() => setCameraError(false)}><p>브라우저의 카메라 권한을 확인하거나 확인증의 12자리 코드를 입력해 주세요.</p></Banner>}
       {result?.error && <Banner tone="critical" title={result.error} onDismiss={() => setDismissed(fetcher.data)} />}
-      {pickup && <PickupResult pickup={pickup} shop={shop} busy={busy} onReady={() => send("ready", { id: pickup.id })} onCollect={() => send("collect", { id: pickup.id })} onUndo={undo} onClose={() => { setDismissed(fetcher.data); focusScan(scanBox); }} />}
+      {pickup && <PickupResult pickup={pickup} shop={shop} busy={busy} onReady={() => send("ready", { id: pickup.id })} key={`${pickup.id}:${pickup.collected}`} onCollect={(idChecked) => send("collect", { id: pickup.id, ...(idChecked ? { idChecked: "1" } : {}) })} onUndo={undo} onClose={() => { setDismissed(fetcher.data); focusScan(scanBox); }} />}
       {error && <Banner tone="critical" title={error} action={{ content: "다시 시도", onAction: onReload, loading: reloading }} />}
       {!error && !waiting.length && !collected.length && <Card><AppEmptyState title="기다리는 픽업 주문이 없습니다" description="고객이 앱에서 매장 픽업으로 결제하면 여기에 나옵니다." /></Card>}
-      <PickupList title="지난 픽업 — 아직 안 찾아감" pickups={past} today={today} onOpen={(id) => send("find", { id })} />
-      <PickupList title="오늘 픽업" pickups={waiting.filter(({ date }) => date === today)} today={today} onOpen={(id) => send("find", { id })} />
-      <PickupList title="다음 픽업" pickups={waiting.filter(({ date }) => date > today)} today={today} onOpen={(id) => send("find", { id })} />
-      <PickupList title="최근 24시간 수령 완료" pickups={collected} today={today} onOpen={(id) => send("find", { id })} />
+      {!error && (waiting.length > 0 || collected.length > 0) && <PickupTable today={today} waiting={waiting} collected={collected} onOpen={(id) => send("find", { id })} />}
       {camera && <CameraScanModal onClose={() => setCamera(false)} onScan={(text) => { setCamera(false); find(text); }} onError={() => { setCamera(false); setCameraError(true); }} />}
     </BlockStack>
   );

@@ -45,6 +45,7 @@ import { getInspectorName } from "../services/inspectorService.server.js";
 import { readInspectionOrder, validateInspectionSubstitutes } from "../services/inspectionOrders.server.js";
 import { normalizeInspectionItems, restoreSavedInspections } from "../services/inspectionValidation.js";
 import { findNextInspectionOrder } from "../services/nextInspectionOrder.server.js";
+import { pickupLabel } from "../utils/pickupSlots.js";
 import { applyInspectionDraft, clearInspectionDraft, readInspectionDraft, saveInspectionDraft } from "../utils/inspectionDraft.js";
 
 // Keeps the admin menu on screen and offers a retry when this screen fails.
@@ -120,7 +121,7 @@ export const action = async ({ request }) => {
       };
     });
 
-    return { order: { id: order.id, name: order.name, email: order.email || "", items } };
+    return { order: { id: order.id, name: order.name, email: order.email || "", pickup: pickupLabel(order), items } };
   }
 
   // Next order waiting for inspection (oldest open order nobody finished yet)
@@ -1264,6 +1265,11 @@ export default function Inspect() {
         {/* 활성 주문 작업 영역 */}
         {currentOrder && (
           <BlockStack gap="400">
+            {currentOrder.pickup && (
+              <Banner tone="warning" title={`매장 픽업 주문입니다 · ${currentOrder.pickup.replace(" Uhr", "")}`} action={{ content: "매장 픽업 화면 열기", url: "/app/pickups" }}>
+                <p>택배로 보내지 마세요. 검수가 끝나면 매장 픽업 화면에서 &lsquo;준비 완료 알리기&rsquo;를 눌러 고객에게 알려 주세요.</p>
+              </Banner>
+            )}
             {/* 주문 현황 및 진행도 요약 카드 */}
             <Card>
               <BlockStack gap="300">

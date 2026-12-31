@@ -1,5 +1,5 @@
 import { completeOrderLineItems } from "./orderPagination.server.js";
-const FIELDS = `id name email cancelledAt lineItems(first:100) {
+const FIELDS = `id name email cancelledAt customAttributes { key value } lineItems(first:100) {
   pageInfo { hasNextPage endCursor }
   edges { node { id title variantTitle sku quantity image { url } variant { id title sku barcode image { url }
     product { featuredImage { url } images(first:1) { nodes { url } } expiryDate:metafield(namespace:"freshly",key:"expiry_date") { value } }

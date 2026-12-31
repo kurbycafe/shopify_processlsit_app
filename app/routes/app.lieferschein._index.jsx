@@ -10,6 +10,7 @@ import prisma from "../db.server";
 import { detectOrderCancellationStatus } from "../utils/cancellationDetector.js";
 import { annotateCombinedShipping, COMBINED_SHIPPING_TYPE } from "../utils/combinedShipping.js";
 import { checkIsB2B } from "../utils/invoice.js";
+import { pickupLabel, pickupSortKey } from "../utils/pickupSlots.js";
 import styles from "../styles/app.lieferschein.css?url";
 import { Page, Select, BlockStack, InlineStack, Card, Text, Box, TextField, Pagination, Button, Badge, Banner } from "@shopify/polaris";
 
@@ -220,6 +221,7 @@ export const loader = async ({ request }) => {
                 email
                 displayFinancialStatus
                 displayFulfillmentStatus
+                customAttributes { key value }
                 cancelledAt
                 cancelReason
                 returnStatus
@@ -299,7 +301,9 @@ export const loader = async ({ request }) => {
 
     const orders = validEdges.map((edge) => {
       const node = edge.node;
-      const shippingTitle = node.shippingLines?.edges?.[0]?.node?.title || node.shippingLine?.title || "Standard Delivery";
+      // A customer can move a pickup: the attribute has the current time, the shipping line the first one.
+      const pickup = pickupLabel({ customAttributes: node.customAttributes || [] });
+      const shippingTitle = pickup ? `Abholung im Geschäft: ${pickup}` : node.shippingLines?.edges?.[0]?.node?.title || node.shippingLine?.title || "Standard Delivery";
 
       let totalOrderQty = 0;
       let hasIcePackage = false;
@@ -588,6 +592,11 @@ export default function AdditionalPage() {
       });
     }
 
+    // 매장 픽업: 택배로 보내지 않는 주문만, 찾으러 오는 시간이 빠른 순서로
+    if (regionFilter === "PICKUP") {
+      result = result.filter(o => pickupLabel(o)).sort((a, b) => pickupSortKey(pickupLabel(a)).localeCompare(pickupSortKey(pickupLabel(b))));
+    }
+
     // 4. 정렬 로직
     if (sortOrder === "QTY_ASC") {
       result.sort((a, b) => (a.totalOrderQty || 0) - (b.totalOrderQty || 0));
@@ -788,6 +797,7 @@ export default function AdditionalPage() {
                       { label: '모든 배송지', value: 'ALL' },
                       { label: '독일 국내', value: 'DOMESTIC' },
                       { label: '해외 배송', value: 'INTERNATIONAL' },
+                      { label: '매장 픽업 (시간순)', value: 'PICKUP' },
                     ]}
                     value={regionFilter}
                     onChange={(val) => { setRegionFilter(val); updateUrlFilter("region", val, "ALL"); }}
@@ -998,6 +1008,7 @@ export default function AdditionalPage() {
                     <td>
                       <InlineStack gap="100" wrap={true}>
                         {isInternational && <Badge tone="attention">해외</Badge>}
+                        {pickupLabel(order) && <Badge tone="success">매장 픽업 · {pickupLabel(order).replace(" Uhr", "")}</Badge>}
                         {(order.shippingMethod && (order.shippingMethod.toUpperCase().includes("EXPRESS") || order.shippingMethod.toUpperCase().includes("SAVER"))) && (
                           <Badge tone="critical">EXPRESS</Badge>
                         )}

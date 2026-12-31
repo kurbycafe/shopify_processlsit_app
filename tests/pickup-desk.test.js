@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectPickup, findPickup, listPickups, readPickupCode, undoCollect } from "../app/services/pickupDesk.server.js";
+import { collectPickup, findPickup, listPickups, readPickupCode, retryPickupFulfilments, undoCollect } from "../app/services/pickupDesk.server.js";
 
 const shop = "store.myshopify.com";
 const now = new Date("2027-01-12T12:00:00+01:00");
@@ -24,7 +24,7 @@ function setup({ orders = {}, rows = [{}], draft = null } = {}) {
     lineItems: { nodes: [{ id: "l1", title: "Reis", variantTitle: null, sku: "A10001", currentQuantity: 3 }, { id: "l2", title: "Removed", sku: "D30001", currentQuantity: 0 }] }, ...orders[id],
   });
   const graphql = async (_shop, query, variables) => ({ data: query.includes("PickupDeskList") ? { nodes: variables.ids.map(order) } : query.includes("PickupDeskOrder") ? { order: order(variables.id) } : { draftOrder: draft } });
-  return { stored, options: { db, shop, graphql, now } };
+  return { stored, options: { db, shop, graphql, now, orders } };
 }
 
 test("the code is read from every way a scanner or a person enters it", () => {
@@ -45,6 +45,17 @@ test("a slip shows what to hand over and warns about alcohol", async () => {
   await assert.rejects(findPickup({ ...options, shop: "other.myshopify.com", code }), { status: 404 });
 });
 
+test("alcohol is only handed over with the age check on record", async () => {
+  const { options, stored } = setup({ orders: { [gid(1)]: { lineItems: { nodes: [{ id: "l1", title: "Soju", sku: "D30104", currentQuantity: 1 }] } } } });
+  await assert.rejects(collectPickup({ ...options, id: "row0" }), { status: 409, message: /신분증/ });
+  assert.equal(stored[0].status, "CONFIRMED");
+  assert.equal((await collectPickup({ ...options, id: "row0", idChecked: true })).idChecked, true);
+  assert.equal(stored[0].payload.idChecked, true);
+  assert.equal((await undoCollect({ ...options, id: "row0" })).idChecked, false);
+  const rice = setup();
+  assert.equal((await collectPickup({ ...rice.options, id: "row0", idChecked: true })).idChecked, false, "nothing to check without alcohol");
+});
+
 test("an order is handed over once, even at two counters at the same moment", async () => {
   const { options, stored } = setup();
   const results = await Promise.allSettled([1, 2, 3].map((counter) => collectPickup({ ...options, id: "row0", staff: `Counter ${counter}` })));
@@ -60,10 +71,62 @@ test("an order is handed over once, even at two counters at the same moment", as
   await assert.rejects(undoCollect({ ...options, id: "row0" }), { status: 409 });
 });
 
+test("a handover fulfils the order in Shopify without a shipping mail, and the undo takes exactly that back", async () => {
+  const { options, stored } = setup();
+  const sent = [];
+  let answer = "ok";
+  const graphql = async (_shop, query, variables) => {
+    if (query.includes("PickupDeskFulfilmentOrders")) {
+      if (answer === "denied") return { errors: [{ extensions: { code: "ACCESS_DENIED" } }], data: null };
+      if (answer === "down") return { errors: [{ message: "timeout" }] };
+      return { data: { order: { fulfillmentOrders: { nodes: [{ id: "fo1", status: "OPEN" }, { id: "fo2", status: "CLOSED" }, { id: "fo3", status: "ON_HOLD" }] } } } };
+    }
+    if (query.includes("fulfillmentCreate")) { sent.push(variables.fulfillment); return { data: { fulfillmentCreate: { fulfillment: { id: "f1" }, userErrors: [] } } }; }
+    if (query.includes("fulfillmentCancel")) { sent.push(variables.id); return { data: { fulfillmentCancel: answer === "locked" ? { fulfillment: null, userErrors: [{ message: "locked" }] } : { fulfillment: { id: variables.id }, userErrors: [] } } }; }
+    return options.graphql(_shop, query, variables);
+  };
+  const desk = { ...options, graphql, id: "row0" };
+
+  // Shopify permission not granted yet: handed over, staff fulfil by hand, nothing is retried.
+  answer = "denied";
+  assert.equal((await collectPickup(desk)).shopifyFulfilled, false);
+  assert.equal(stored[0].payload.fulfilPending, false);
+  await undoCollect(desk);
+  assert.deepEqual(sent, []);
+
+  // Shopify does not answer: the handover counts anyway, and the 5-minute job finishes it.
+  answer = "down";
+  const offline = await collectPickup(desk);
+  assert.deepEqual([offline.collected, offline.shopifyFulfilled, offline.shopifyPending], [true, false, true]);
+  answer = "ok";
+  await retryPickupFulfilments({ ...options, graphql });
+  await retryPickupFulfilments({ ...options, graphql });
+  assert.deepEqual(sent, [{ notifyCustomer: false, lineItemsByFulfillmentOrder: [{ fulfillmentOrderId: "fo1" }] }], "only the open part, once");
+  assert.deepEqual([stored[0].payload.fulfillmentIds, stored[0].payload.fulfilPending], [["f1"], false]);
+  assert.equal((await findPickup(desk)).shopifyFulfilled, true);
+
+  answer = "locked";
+  await assert.rejects(undoCollect(desk), { status: 409 });
+  assert.equal(stored[0].status, "COLLECTED", "still handed over when Shopify refuses");
+  answer = "ok";
+  options.orders[gid(1)] = { displayFulfillmentStatus: "FULFILLED" };
+  assert.equal((await undoCollect(desk)).blocked, null, "can be handed over again");
+  assert.deepEqual([stored[0].status, stored[0].payload.fulfillmentIds, sent.at(-1)], ["CONFIRMED", [], "f1"]);
+  delete options.orders[gid(1)];
+
+  // Nobody retries a handover from yesterday.
+  Object.assign(stored[0], { status: "COLLECTED", payload: { ...stored[0].payload, collectedAt: "2027-01-10T12:00:00Z", fulfilPending: true } });
+  sent.length = 0;
+  await retryPickupFulfilments({ ...options, graphql });
+  assert.deepEqual([sent, stored[0].payload.fulfilPending], [[], false]);
+});
+
 test("cancelled, refunded, unpaid or already fulfilled orders are not handed over", async () => {
   for (const order of [{ cancelledAt: "2027-01-11T10:00:00Z" }, { displayFinancialStatus: "REFUNDED" }, { displayFinancialStatus: "PENDING" }, { displayFulfillmentStatus: "FULFILLED" }]) {
     const { options, stored } = setup({ orders: { [gid(1)]: order } });
-    assert.ok((await findPickup({ ...options, code })).blocked, JSON.stringify(order));
+    const found = await findPickup({ ...options, code });
+    assert.ok(found.blocked, JSON.stringify(order));
+    assert.equal(found.awaitingPayment, order.displayFinancialStatus === "PENDING");
     await assert.rejects(collectPickup({ ...options, id: "row0" }), { status: 409 });
     assert.equal(stored[0].status, "CONFIRMED");
   }
@@ -99,5 +162,6 @@ test("the list shows who is still to come and who was just here", async () => {
   assert.equal(today, "2027-01-12");
   assert.deepEqual(waiting.map(({ orderName }) => orderName), ["#3", "#2", "#1"]);
   assert.deepEqual(collected.map(({ orderName }) => orderName), ["#6"]);
+  assert.deepEqual((await listPickups({ ...options, collectedDays: 30 })).collected.map(({ orderName }) => orderName), ["#6", "#7"], "the admin table goes further back");
   assert.deepEqual(await listPickups(setup({ rows: [] }).options), { today, waiting: [], collected: [] });
 });
