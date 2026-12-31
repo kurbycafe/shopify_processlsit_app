@@ -1,6 +1,7 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { MobileApiError } from './mobileApi.server.js';
+import { carriedTopics } from './mobilePushTopics.server.js';
 import { pushKey } from './mobilePushPolicy.server.js';
 
 const identity = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{20,100}$/.test(value);
@@ -20,7 +21,7 @@ export async function guestNoticeDevice({ db, shop, input }) {
     if (existing && !matchesSecret(existing, deviceSecret)) throw new MobileApiError(403, 'DEVICE_MISMATCH', 'Device identity does not match.');
     if (action === 'unregister') {
       await tx.customerRequest.upsert({ where: { requestKey: revocationKey }, create: { shop, type:'PUSH_REVOCATION', requestKey:revocationKey, status:'REVOKED', payload:{ installationId, bindingId, secretHash:secretHash(deviceSecret) } }, update:{} });
-      if (existing && !existing.customerId) await tx.customerRequest.updateMany({ where:{ id:existing.id, shop, payload:{ path:['bindingId'], equals:bindingId } }, data:{ status:'DISABLED' } });
+      if (existing && !existing.customerId) await tx.customerRequest.updateMany({ where:{ id:existing.id, shop, payload:{ path:['bindingId'], equals:bindingId } }, data:{ status:'DISABLED', payload:{ ...existing.payload, topicsPending:true } } });
       return { accepted:true, registered:false };
     }
     if (existing?.customerId) throw new MobileApiError(409, 'ACCOUNT_DEVICE', 'Disconnect the signed-in account first.');
@@ -29,9 +30,10 @@ export async function guestNoticeDevice({ db, shop, input }) {
     if (input.noticeConsent !== true || !platform || input.category !== 'NOTICE') throw new MobileApiError(400, 'NOTICE_ONLY', 'Guest devices can subscribe to public notices only.');
     const token = typeof input.token === 'string' ? input.token.trim() : '';
     if (token.length < 8 || token.length > 512 || /\s/.test(token) || /^(ios|android|web)_dawayo_/.test(token)) throw new MobileApiError(400,'INVALID_TOKEN','Invalid provider token.');
+    const sameToken = await tx.customerRequest.findMany({ where:{ shop, type:'PUSH_DEVICE', requestKey:{ not:requestKey }, payload:{ path:['token'], equals:token } }, take:20 });
     // A provider token must have a single active binding, including account bindings.
     await tx.customerRequest.updateMany({ where:{ shop, type:'PUSH_DEVICE', requestKey:{ not:requestKey }, payload:{ path:['token'], equals:token } }, data:{ status:'DISABLED', customerId:null } });
-    const payload = { installationId, bindingId, secretHash:secretHash(deviceSecret), token, platform, guest:true, noticeConsent:true, registeredAt:new Date().toISOString() };
+    const payload = { ...carriedTopics(token, ...sameToken.map(row => row.payload), existing?.payload), installationId, bindingId, secretHash:secretHash(deviceSecret), token, platform, guest:true, noticeConsent:true, registeredAt:new Date().toISOString() };
     await tx.customerRequest.upsert({ where:{ requestKey }, create:{ shop, type:'PUSH_DEVICE', requestKey, customerId:null, status:'ACTIVE', payload }, update:{ customerId:null, status:'ACTIVE', payload } });
     return { accepted:true, registered:true, platform };
   };
