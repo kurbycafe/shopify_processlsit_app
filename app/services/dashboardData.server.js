@@ -1,6 +1,6 @@
-/** How many orders the Lieferschein page still lists (same search as that page); null when Shopify does not answer. */
+/** How many orders the Lieferschein page still lists (its search, without the refunded and voided ones it hides); null when Shopify does not answer. */
 export const countOpenOrders = (admin) => admin.graphql(`#graphql
-  query getOpenOrdersCount { ordersCount(query: "(fulfillment_status:unfulfilled OR fulfillment_status:partial) status:open") { count } }`)
+  query getOpenOrdersCount { ordersCount(query: "(fulfillment_status:unfulfilled OR fulfillment_status:partial) status:open -financial_status:refunded -financial_status:voided") { count } }`)
   .then((response) => response.json()).then((json) => json.data?.ordersCount?.count ?? null).catch(() => null);
 
 export async function getDashboardData({ admin, shop, db, getUpcomingContainers, getTodayRange, getThisWeekRange, getPastDaysRange, getCalendarMonths }) {
