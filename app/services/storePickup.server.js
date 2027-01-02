@@ -4,6 +4,7 @@ import { getShopAliases } from "../utils/shopDomain.js";
 import { CartSyncError, normalizeCartLines } from "./cartSync.server.js";
 import { requireCustomer } from "./customerCommunity.server.js";
 import { MobileApiError } from "./mobileApi.server.js";
+import { notifyStaff } from "./staffDevices.server.js";
 
 // Store pickup for the mobile app. Each booked order is one PICKUP row in CustomerRequest;
 // the unique requestKey is one seat of one hour, so an hour can never be overbooked.
@@ -29,7 +30,7 @@ export const PICKUP_NO_MINIMUM_MUTATION = `mutation MobilePickupNoMinimum($id: I
   draftOrderPrepareForBuyerCheckout(id: $id, lockPricesForBuyer: NOCHANGE, allowDiscountCodesInCheckout: true, bypassCartValidations: true) { userErrors { field message } }
 }`;
 export const PICKUP_STATUS_QUERY = `query MobilePickupStatus($id: ID!) {
-  draftOrder(id: $id) { id status order { id cancelledAt } }
+  draftOrder(id: $id) { id status order { id name cancelledAt } }
 }`;
 export const PICKUP_ORDERS_QUERY = `query MobilePickupOrders($ids: [ID!]!) {
   nodes(ids: $ids) { ... on Order { id name cancelledAt displayFinancialStatus displayFulfillmentStatus } }
@@ -77,14 +78,21 @@ async function skipOrderMinimum({ shop, graphql, id }) {
 }
 
 // Looks up the payment link of a booking and records its order once it is paid.
-export async function checkPayment({ db, shop, graphql, row }) {
+export async function checkPayment({ db, shop, graphql, row, notify = notifyStaff }) {
   const id = row.payload?.draftOrderId;
   const { draftOrder } = id ? await queryShopify(graphql, shop, PICKUP_STATUS_QUERY, { id }) : {};
   const completed = draftOrder?.status === "COMPLETED";
   const paid = completed && !draftOrder.order?.cancelledAt;
   // Shopify can create the order a moment after the payment; until then the booking stays HELD.
   const orderId = paid ? draftOrder.order?.id || null : null;
-  if (orderId) await db.customerRequest.updateMany({ where: { id: row.id, type: PICKUP_TYPE, status: "HELD" }, data: { status: "CONFIRMED", orderId } });
+  if (orderId) {
+    const result = await db.customerRequest.updateMany({ where: { id: row.id, type: PICKUP_TYPE, status: "HELD" }, data: { status: "CONFIRMED", orderId } });
+    // Only one caller wins that update, so the staff phones ring once per order.
+    if (result?.count === 1) {
+      const [, month, day, time] = /^\d+-(\d+)-(\d+)T(.+)$/.exec(row.payload?.slot || "") || [];
+      await notify({ db, shop, id: row.id, category: "ORDER", title: "새 픽업 주문", body: [draftOrder.order.name, month && `${+month}월 ${+day}일 ${time}–${row.payload.endTime}`].filter(Boolean).join(" · ") });
+    }
+  }
   return { paid, orderId, open: Boolean(draftOrder) && !completed };
 }
 
@@ -118,14 +126,13 @@ export async function releaseCancelledPickup({ db, shop, orderId }) {
 const same = (a, b) => String(a || "").trim().toLowerCase() === b.toLowerCase();
 
 /**
- * Runs on every order webhook. A customer who leaves Shop Pay at the checkout can replace the store's
- * address with their own, and the warehouse would ship the order. Corrected once per booking,
- * so an address that staff change on purpose afterwards stays.
+ * Runs on every order webhook. A booking that was just paid learns its order here, which rings the staff phones.
+ * A customer who leaves Shop Pay at the checkout can replace the store's address with their own,
+ * and the warehouse would ship the order. Corrected once per booking, so an address that staff
+ * change on purpose afterwards stays.
  */
-export async function keepStoreAddress({ db, shop, graphql, payload }) {
+export async function keepStoreAddress({ db, shop, graphql, payload, notify }) {
   if (!(payload.note_attributes || []).some(({ name, value }) => name === "DeliveryMethod" && value === "Store Pickup")) return;
-  const address = payload.shipping_address;
-  if (address && same(address.address1, STORE.address1) && same(address.zip, STORE.zip)) return;
   // Anyone can write that attribute into a web cart, so only our own bookings count.
   const orderId = `gid://shopify/Order/${payload.id}`;
   const where = { shop: { in: getShopAliases(shop) }, type: PICKUP_TYPE };
@@ -133,10 +140,11 @@ export async function keepStoreAddress({ db, shop, graphql, payload }) {
   if (!row && payload.customer?.id) {
     // Just paid: the booking does not know its order yet.
     for (const held of await db.customerRequest.findMany({ where: { ...where, status: "HELD", customerId: `gid://shopify/Customer/${payload.customer.id}` } })) {
-      if ((await checkPayment({ db, shop, graphql, row: held })).orderId === orderId) row = held;
+      if ((await checkPayment({ db, shop, graphql, row: held, notify })).orderId === orderId) row = held;
     }
   }
-  if (!row || row.payload?.addressFixed) return;
+  const address = payload.shipping_address;
+  if (!row || row.payload?.addressFixed || (address && same(address.address1, STORE.address1) && same(address.zip, STORE.zip))) return;
   if (address?.country_code && address.country_code !== STORE.countryCode) console.warn("[Pickup] A pickup order was paid with a foreign delivery address; check its VAT.");
   const { orderUpdate } = await queryShopify(graphql, shop, PICKUP_ADDRESS_MUTATION, { input: { id: orderId, shippingAddress: {
     ...STORE, company: STORE_NAME, firstName: payload.customer?.first_name || "", lastName: payload.customer?.last_name || "Abholung",

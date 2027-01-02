@@ -469,7 +469,8 @@ test("notifyCustomerRequest mails every request to service@dawayo.de once; urgen
     rows.set(id, row);
     return { ...row };
   };
-  const base = { db, shop, sendEmail, isConfigured: () => true, adminRecipients: ["kgt@dawayo.de"] };
+  const rings = [];
+  const base = { db, shop, sendEmail, isConfigured: () => true, adminRecipients: ["kgt@dawayo.de"], notify: async ({ id, category, title, body }) => { rings.push([id, category, title, body]); } };
 
   const inquiry = make("req-inq", "SUPPORT", { category: "inquiry", email: "a@b.de", message: "보관 방법?" });
   const res1 = await notifyCustomerRequest({ ...base, record: inquiry, payload: inquiry.payload });
@@ -489,4 +490,9 @@ test("notifyCustomerRequest mails every request to service@dawayo.de once; urgen
   const claim = make("req-claim", "CLAIM", { category: "claim", claimType: "damage", orderId: "#18080", message: "깨짐" });
   await notifyCustomerRequest({ ...base, record: claim, payload: claim.payload });
   assert.deepEqual(sent.slice(2).map((m) => m.recipients), [["service@dawayo.de"], ["kgt@dawayo.de"]]);
+
+  // The staff phones ring once per request the staff app's inbox lists (not B2B), also where no mail is set up.
+  const order = make("req-order", "SUPPORT", { category: "order_change", kind: "cancel", orderName: "#18081", message: "주문 취소 요청" });
+  await notifyCustomerRequest({ ...base, isConfigured: () => false, record: order, payload: order.payload });
+  assert.deepEqual(rings, [["req-inq", "SUPPORT", "새 1:1 문의", "문의함에서 확인해 주세요."], ["req-claim", "SUPPORT", "새 배송 클레임", "문의함에서 확인해 주세요."], ["req-order", "SUPPORT", "새 주문 취소 요청", "#18081 · 문의함에서 확인해 주세요."]]);
 });
