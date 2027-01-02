@@ -1,4 +1,5 @@
 import { berlinToday } from "../utils/berlinDate.js";
+import { jsonCorsHeaders } from "../utils/cors.server.js";
 
 const MONTHS = 3;
 const CURRENCY = "EUR";
@@ -60,4 +61,20 @@ export async function readPrices(db, shop, variantId, now = new Date()) {
     where: { shop, variantId, day: { gte: cutoffDay(now) }, observedAt: { lte: now } },
     orderBy: { observedAt: "asc" }, select: { day: true, cents: true, observedAt: true },
   });
+}
+
+// The record behind the website's price chart, for the mobile app.
+// Public like the prices themselves: only products listed in the online shop are recorded.
+export async function mobilePriceHistory(request, db, shopOf) {
+  const headers = jsonCorsHeaders(request, { extra: { "Cache-Control": "public, max-age=300, s-maxage=300" } });
+  const fail = (status) => Response.json({ success: false }, { status, headers: { ...headers, "Cache-Control": "no-store" } });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+  const variant = new URL(request.url).searchParams.get("variant");
+  if (!/^[1-9]\d{0,19}$/.test(variant ?? "")) return fail(400);
+  try {
+    return Response.json({ variant, market: "DE", currency: "EUR", samples: await readPrices(db, shopOf(), variant) }, { headers });
+  } catch (error) {
+    console.warn("[Price history] Read failed", error?.message);
+    return fail(503);
+  }
 }
