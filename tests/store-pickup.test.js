@@ -194,6 +194,21 @@ test("a pickup order paid with the customer's own address gets the store's addre
   assert.equal(updates.length, 2);
 });
 
+test("the webhook of a paid pickup confirms the booking and rings the staff phones once", async () => {
+  const { call, pay, rows, db, graphql } = setup();
+  await call(order, 5);
+  const rings = [];
+  const webhook = () => keepStoreAddress({ db, shop, graphql, notify: async (message) => { rings.push(message); }, payload: { id: 9, customer: { id: 5 }, note_attributes: [{ name: "DeliveryMethod", value: "Store Pickup" }], shipping_address: { address1: "Erkrather Str. 343", zip: "40231" } } });
+  await webhook();
+  assert.equal(rows[0].status, "HELD", "not paid yet");
+  Object.assign(pay(0, "gid://shopify/Order/9").order, { name: "#1009" });
+  // orders/create, orders/paid and orders/updated all arrive for the same order.
+  await webhook();
+  await webhook();
+  assert.equal(rows[0].status, "CONFIRMED");
+  assert.deepEqual(rings.map(({ db: _db, ...message }) => message), [{ shop, id: rows[0].id, category: "ORDER", title: "새 픽업 주문", body: "#1009 · 1월 12일 13:00–14:00" }]);
+});
+
 test("an hour stays taken when Shopify cannot close the payment link", async () => {
   const { call, rows, db } = setup();
   await call(order);

@@ -18,11 +18,13 @@ test('customer messages are scoped to owner and preserve legacy reply on follow-
  const {db,row,conflict}=fixture(); conflict();
  const request = new Request('https://example.test', {headers:{authorization:'Bearer token'}});
  await assert.rejects(customerSupportMessage({db,shop,request,verify:async()=> 'gid://shopify/Customer/2',input:{requestId:'req1',text:'다른 계정',messageId:'id-1'}}), {status:404});
- const args={db,shop,request,verify:async()=>customer,input:{requestId:'req1',text:'추가 문의',messageId:'id-1'}};
+ const rings=[];
+ const args={db,shop,request,verify:async()=>customer,notify:async({id,category})=>{rings.push([id,category]);},input:{requestId:'req1',text:'추가 문의',messageId:'id-1'}};
  await customerSupportMessage(args);
  assert.equal(row.status, 'REQUESTED'); assert.equal(row.payload.conversation.length,2); assert.equal(row.payload.conversation[0].text,'이전 답변');
  const duplicate=await customerSupportMessage(args); assert.equal(duplicate.duplicate,true); assert.equal(row.payload.conversation.length,2);
  await assert.rejects(customerSupportMessage({...args,input:{...args.input,text:'변경'}}),{status:409});
+ assert.deepEqual(rings,[['req1','SUPPORT']],'the staff phones ring once per new customer message');
 });
 test('manager notes never appear in customer request history and messages remain visible', async () => {
  const {db,row}=fixture();

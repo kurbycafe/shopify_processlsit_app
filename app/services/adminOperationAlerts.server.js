@@ -1,4 +1,5 @@
 import { pushKey } from "./mobilePushPolicy.server.js";
+import { notifyStaff } from "./staffDevices.server.js";
 import {
   escapeHtml,
   getAdminAlertRecipients,
@@ -374,11 +375,18 @@ export async function notifyCustomerRequest({
   now = () => new Date(),
   supportRecipients = getSupportInboxRecipients(),
   adminRecipients = getAdminAlertRecipients(),
+  notify = notifyStaff,
 }) {
   if (!record?.id || !shop) return { sent: false, reason: "MISSING_RECORD" };
   const p = payload && typeof payload === "object" ? payload : (record.payload || {});
-  if (!describeCustomerRequest(record.type, p).categoryLabel) return { sent: false, reason: "UNSUPPORTED_TYPE" };
-  if (!isConfigured()) return { sent: false, reason: "NOT_CONFIGURED" };
+  const { categoryLabel, shortLabel } = describeCustomerRequest(record.type, p);
+  if (!categoryLabel) return { sent: false, reason: "UNSUPPORTED_TYPE" };
+  // The staff app's inbox lists these three types. The customer's words stay off the lock screen.
+  const ringStaff = async () => {
+    if (["SUPPORT", "CLAIM", "RETURN"].includes(record.type)) await notify({ db, shop, id: record.id, category: "SUPPORT", title: `새 ${shortLabel}`, body: [p.orderName, "문의함에서 확인해 주세요."].filter(Boolean).join(" · ") });
+  };
+  // Without mail nothing marks the request as announced, so a submission the app repeats rings again.
+  if (!isConfigured()) { await ringStaff(); return { sent: false, reason: "NOT_CONFIGURED" }; }
   if (record?.payload?.requestMailSentAt || record?.payload?.adminAlertSentAt) return { sent: false, reason: "ALREADY_ALERTED" };
 
   if (typeof db?.customerRequest?.updateMany === "function" && record.updatedAt) {
@@ -393,6 +401,7 @@ export async function notifyCustomerRequest({
     });
     if (claim.count !== 1) return { sent: false, reason: "ALREADY_CLAIMED" };
   }
+  await ringStaff();
 
   const urgent = describeUrgentCustomerRequest(record.type, p).urgent;
   const groups = [supportRecipients];

@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectDevice, findDevice, inviteDevice, listDevices, removeDevice } from "../app/services/staffDevices.server.js";
+import { connectDevice, findDevice, inviteDevice, listDevices, notifyStaff, removeDevice, savePushToken } from "../app/services/staffDevices.server.js";
 import { createStaffHandler } from "../app/services/staffApi.server.js";
 
 const shop = "store.myshopify.com";
 
 function setup() {
   const rows = [];
-  const matches = (row, where) => Object.entries(where).every(([key, value]) => value?.gte ? row[key] >= value.gte : row[key] === value);
+  const matches = (row, where) => Object.entries(where).every(([key, value]) => value?.in ? value.in.includes(row[key]) : value?.gte ? row[key] >= value.gte : row[key] === value);
   const db = { customerRequest: {
     create: async ({ data }) => { rows.push({ id: `row${rows.length + 1}`, createdAt: new Date(), ...data }); },
     findFirst: async ({ where }) => rows.find((row) => matches(row, where)) || null,
@@ -25,7 +25,7 @@ test("a connection QR connects one phone, once", async () => {
   const secret = await inviteDevice({ db, shop, name: " Kasse 1 " });
   const token = await connectDevice({ db, secret });
   assert.match(token, /^[\w-]{43}$/);
-  assert.deepEqual(await findDevice({ db, request: requestWith(token) }), { shop, name: "Kasse 1" });
+  assert.deepEqual(await findDevice({ db, request: requestWith(token) }), { id: "row1", shop, name: "Kasse 1" });
   assert.equal(await connectDevice({ db, secret }), null);
   // Neither the QR nor the phone's secret can be read from the database.
   assert.ok(!JSON.stringify(rows).includes(secret) && !JSON.stringify(rows).includes(token));
@@ -80,4 +80,67 @@ test("the staff API connects a phone and answers 401 to every other phone", asyn
   const answer = await call(token, { intent: "find", code: "abc" });
   assert.equal(answer.status, 200);
   assert.match(answer.error, /12자리 코드/);
+});
+
+const connect = async (db, name) => findDevice({ db, request: requestWith(await connectDevice({ db, secret: await inviteDevice({ db, shop, name }) })) });
+
+test("a new order or inquiry rings every connected phone once", async () => {
+  const { db } = setup();
+  const [first, second, silent, gone] = [await connect(db, "A"), await connect(db, "B"), await connect(db, "C"), await connect(db, "D")];
+  assert.equal(await savePushToken({ db, device: first, token: "token-of-phone-a" }), true);
+  // The same phone connected again with a second QR.
+  await savePushToken({ db, device: second, token: "token-of-phone-a" });
+  await savePushToken({ db, device: gone, token: "token-of-phone-d" });
+  await removeDevice({ db, shop, id: gone.id });
+  for (const token of [null, "", "short", "has space in it", "x".repeat(513)]) assert.equal(await savePushToken({ db, device: silent, token }), false);
+  assert.deepEqual((await listDevices({ db, shop })).map(({ name }) => name), ["A", "B", "C"], "the name survives the token");
+
+  const sent = [];
+  const message = { db, shop, id: "row9", category: "ORDER", title: "새 픽업 주문", body: "#1001" };
+  assert.equal(await notifyStaff({ ...message, configured: true, send: async (push) => { sent.push(push); } }), 1);
+  assert.deepEqual(sent, [{ token: "token-of-phone-a", notificationId: "row9", customerId: "staff", category: "ORDER", title: "새 픽업 주문", body: "#1001" }]);
+  assert.equal(await notifyStaff({ ...message, shop: "other.myshopify.com", configured: true, send: async () => assert.fail("another shop's phone") }), 0);
+  // Neither a missing Firebase setup nor a failing send may break the order behind it.
+  assert.equal(await notifyStaff({ ...message, db: null, configured: false }), 0);
+  assert.equal(await notifyStaff({ ...message, configured: true, send: async () => { throw new Error("down"); } }), 0);
+  assert.equal(await notifyStaff({ ...message, db: null, configured: true }), 0);
+});
+
+test("the staff app reads and answers the support inbox; other phones get 401", async () => {
+  const { db, rows } = setup();
+  const handler = createStaffHandler({ db, graphql: async () => ({ data: { nodes: [] } }) });
+  const call = async (token, body) => {
+    const response = await handler({ request: new Request(url, { method: body ? "POST" : "GET", body: body && new URLSearchParams(body), headers: token ? { authorization: `Bearer ${token}` } : {} }) });
+    return { status: response.status, ...await response.json() };
+  };
+  const inquiry = (id, data) => rows.push({ id, shop, type: "SUPPORT", status: "REQUESTED", customerId: "gid://shopify/Customer/1", payload: { message: "보관 방법?", email: "a@b.de" }, ...data });
+  inquiry("open");
+  inquiry("guest", { customerId: null });
+  inquiry("answered", { status: "REVIEWING" });
+  inquiry("foreign", { shop: "other.myshopify.com" });
+  rows.push({ id: "b2b", shop, type: "B2B", status: "REQUESTED", payload: {} });
+
+  for (const body of [{ intent: "inbox" }, { intent: "inquiry", id: "open" }, { intent: "reply", id: "open", text: "안녕하세요", messageId: "m1" }, { intent: "push_token", token: "token-of-phone-a" }]) {
+    assert.equal((await call(null, body)).status, 401);
+    assert.equal((await call("x".repeat(43), body)).status, 401);
+  }
+  const { token } = await call(null, { intent: "connect", secret: await inviteDevice({ db, shop, name: "Kasse 1" }) });
+
+  const ids = (answer) => answer.inquiries.map(({ id }) => id).sort();
+  assert.deepEqual(ids(await call(token)), ["guest", "open"], "the list screen carries what waits for an answer");
+  assert.deepEqual(ids(await call(token, { intent: "inbox", status: "REVIEWING" })), ["answered"]);
+  assert.equal((await call(token, { intent: "inquiry", id: "open" })).inquiry.payload.message, "보관 방법?");
+  for (const id of ["foreign", "b2b", "nope", "", "a b"]) assert.match((await call(token, { intent: "inquiry", id })).error, /찾을 수 없습니다/);
+
+  const answer = await call(token, { intent: "reply", id: "open", text: " 냉장 보관하세요 ", messageId: "m1" });
+  assert.deepEqual(answer.inquiry.payload.conversation.map(({ sender, text }) => [sender, text]), [["admin", "냉장 보관하세요"]]);
+  assert.equal(answer.inquiry.status, "REVIEWING");
+  assert.equal((await call(token, { intent: "reply", id: "open", text: "냉장 보관하세요", messageId: "m1" })).inquiry.payload.conversation.length, 1, "a repeated press sends nothing twice");
+  assert.match((await call(token, { intent: "reply", id: "open", text: "  ", messageId: "m2" })).error, /비었거나/);
+  assert.match((await call(token, { intent: "reply", id: "guest", text: "안녕하세요", messageId: "m3" })).error, /이메일로/);
+  assert.match((await call(token, { intent: "reply", id: "foreign", text: "안녕하세요", messageId: "m4" })).error, /찾을 수 없습니다/);
+  assert.equal(rows.find(({ id }) => id === "foreign").payload.conversation, undefined);
+
+  assert.deepEqual(await call(token, { intent: "push_token", token: "token-of-phone-a" }), { status: 200, saved: true });
+  assert.equal(rows.find(({ type }) => type === "STAFF_DEVICE").payload.pushToken, "token-of-phone-a");
 });

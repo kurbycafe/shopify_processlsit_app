@@ -1,6 +1,7 @@
 import { MobileApiError } from "./mobileApi.server.js";
 import { requireCustomer, reviewImage } from "./customerCommunity.server.js";
 import { queueSupportReplyPush } from "./mobileNotificationEvents.server.js";
+import { notifyStaff } from "./staffDevices.server.js";
 
 const TYPES = ["SUPPORT", "CLAIM", "RETURN"];
 const statuses = new Set(["REQUESTED", "REVIEWING", "CLOSED"]);
@@ -59,9 +60,11 @@ export async function appendSupportMessage({ db, shop, requestId, sender, custom
   throw new MobileApiError(409, "CONFLICT", "The inquiry changed. Refresh and try again.");
 }
 
-export async function customerSupportMessage({ db, shop, request, verify, input }) {
+export async function customerSupportMessage({ db, shop, request, verify, input, notify = notifyStaff }) {
   const customerId = await requireCustomer(verify, request, shop);
-  return appendSupportMessage({ db, shop, requestId: input.requestId, sender: "customer", customerId, text: input.text, messageId: input.messageId, photos: input.photos });
+  const result = await appendSupportMessage({ db, shop, requestId: input.requestId, sender: "customer", customerId, text: input.text, messageId: input.messageId, photos: input.photos });
+  if (!result.duplicate) await notify({ db, shop, id: input.requestId, category: "SUPPORT", title: "고객이 문의에 답했습니다", body: "문의함에서 확인해 주세요." });
+  return result;
 }
 
 export async function updateSupportInternal({ db, shop, requestId, note, assignee }) {
